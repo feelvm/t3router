@@ -1,0 +1,589 @@
+/**
+ * Model Router — an ACP agent that presents one merged model catalog and
+ * routes each model to its backend harness.
+ *
+ * Client-facing (T3 Code): ACP v2 agent over stdio.
+ *   session/new        → merged catalog as a "model" config option
+ *   session/set_config_option (configId "model") / session/set_model → re-route
+ *   session/prompt     → forward to the backend serving the session's model
+ *   session/cancel     → forward to the active backend turn
+ *   fs/*, terminal/*   → relayed to the parent client for backend sessions
+ *
+ * No T3 Code changes required: the router registers as an ACP Registry
+ * "Local command" provider instance.
+ */
+
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { NdjsonRpc } from "./jsonrpc.ts";
+import type {
+  AcpConfigOption,
+  AcpContentBlock,
+  AcpInitializeResponse,
+  AcpSessionUpdate,
+} from "./acp/types.ts";
+import { matchesModelPattern, resolveModelRouting, type RoutingBackendCatalog, type RoutingSettings } from "./routing.ts";
+import { loadConfig, type RouterConfig } from "./config.ts";
+import type { Backend, BackendModel } from "./backends/types.ts";
+import { ZcodeBackend } from "./backends/zcode.ts";
+import { OpencodeBackend } from "./backends/opencode.ts";
+import { isCacheFresh, loadCatalogCache, saveCatalogCache } from "./catalogCache.ts";
+
+interface RouterSession {
+  id: string;
+  cwd: string;
+  /** Router-level model id currently selected. */
+  modelId: string;
+  /** Reasoning effort for zcode-routed models (from the thought_level option). */
+  thoughtLevel?: string;
+  /** backend name → backend session id (created lazily per backend). */
+  backendSessions: Map<string, string>;
+  /** In-flight backend session creations, to avoid duplicate creates. */
+  pendingBackendSessions: Map<string, Promise<string>>;
+}
+
+export class ModelRouter {
+  private readonly config: RouterConfig;
+  private readonly backends = new Map<string, Backend>();
+  private readonly sessions = new Map<string, RouterSession>();
+  private catalog: RoutingBackendCatalog[] = [];
+  private catalogPromise: Promise<RoutingBackendCatalog[]> | null = null;
+  private nextSessionId = 1;
+  /** router session id → backend with an active turn (for cancel). */
+  private activeTurns = new Map<string, { backend: string; backendSessionId: string }>();
+  private readonly routingSettings: RoutingSettings;
+
+  constructor(
+    private readonly rpc: NdjsonRpc,
+    configPath: string | undefined,
+    private readonly log: (line: string) => void = () => {},
+  ) {
+    this.config = loadConfig(configPath ?? process.env["MODEL_ROUTER_CONFIG"] ?? join(homedir(), ".model-router", "router.json"));
+    this.routingSettings = {
+      enabled: true,
+      rules: this.config.rules ?? [],
+      harnessPriority: this.config.harnessPriority ?? [],
+    };
+    this.setupBackends();
+    // Warm backends early so the first session/new is fast.
+    void this.buildCatalog().catch((err) => this.log(`[router] catalog warmup failed: ${String(err)}`));
+  }
+
+  private setupBackends() {
+    const dataDir = join(homedir(), ".model-router");
+    const zc = this.config.backends?.zcode;
+    if (zc?.enabled !== false) {
+      this.backends.set(
+        "zcode",
+        new ZcodeBackend(zc ?? {}, join(dataDir, "zcode-workspace"), this.log),
+      );
+    }
+    const oc = this.config.backends?.opencode;
+    if (oc?.enabled !== false) {
+      this.backends.set(
+        "opencode",
+        new OpencodeBackend(
+          oc ?? {},
+          async (method, params) => this.relayBackendRequest(method, params),
+          this.log,
+        ),
+      );
+    }
+  }
+
+  /** Backend→parent (T3 Code) request relay: rewrite the session id, await result. */
+  private async relayBackendRequest(method: string, params: Record<string, unknown>): Promise<unknown> {
+    const backendSessionId = params["sessionId"];
+    let routerSessionId = backendSessionId;
+    if (typeof backendSessionId === "string") {
+      const session = [...this.sessions.values()].find((s) =>
+        [...s.backendSessions.values()].includes(backendSessionId),
+      );
+      if (session) routerSessionId = session.id;
+    }
+    const result = await this.rpc.request(method, { ...params, sessionId: routerSessionId }, 10 * 60_000);
+    return result ?? {};
+  }
+
+  async buildCatalog(): Promise<RoutingBackendCatalog[]> {
+    if (this.catalog.length > 0) return this.catalog;
+    this.catalogPromise ??= this.buildCatalogInner();
+    return this.catalogPromise;
+  }
+
+  private async buildCatalogInner(): Promise<RoutingBackendCatalog[]> {
+    // Cache-first: T3 Code spawns the router per probe; a fresh spawn must
+    // answer session/new immediately. Stale caches are served now and
+    // refreshed in the background.
+    const cached = loadCatalogCache();
+    if (cached && cached.backends.length > 0) {
+      this.catalog = this.catalogFromBackendModels(cached.backends);
+      if (isCacheFresh(cached)) return this.catalog;
+      void this.refreshCatalogInBackground(cached);
+      return this.catalog;
+    }
+    await this.fetchAndStoreCatalog();
+    return this.catalog;
+  }
+
+  private catalogFromBackendModels(
+    backends: ReadonlyArray<{ backend: string; models: BackendModel[] }>,
+  ): RoutingBackendCatalog[] {
+    const entries: RoutingBackendCatalog[] = [];
+    for (const { backend, models } of backends) {
+      // Backend-level provider filters (e.g. zcode restricted to opencode-go-chat)
+      // must also apply to cached entries, not just live fetches.
+      const providersFilter =
+        backend === "zcode" ? this.config.backends?.zcode?.providers : undefined;
+      const effective = providersFilter?.length
+        ? models.filter((m) => providersFilter.includes(m.backendModel.split("/")[0] ?? ""))
+        : models;
+      entries.push({
+        backend,
+        models: effective.map((m) => ({
+          id: m.routerId,
+          name: m.name,
+          backend,
+          backendModel: m.backendModel,
+          aliases: m.aliases,
+          contextWindow: m.contextWindow,
+          reasoningLevels: m.reasoningLevels,
+          defaultReasoningLevel: m.defaultReasoningLevel,
+        })),
+      });
+    }
+    for (const m of this.config.staticModels ?? []) {
+      let cat = entries.find((c) => c.backend === m.backend);
+      if (!cat) {
+        cat = { backend: m.backend, models: [] };
+        entries.push(cat);
+      }
+      if (!cat.models.some((x) => x.id === m.id.toLowerCase())) {
+        cat.models.push({ id: m.id.toLowerCase(), name: m.name ?? m.id, backend: m.backend, backendModel: m.backendModel });
+      }
+    }
+    return entries;
+  }
+
+  private async fetchAndStoreCatalog(): Promise<void> {
+    // A backend that fails transiently (e.g. spawn races) must not erase its
+    // last-known entries: merge failures with the previous cache instead of
+    // overwriting.
+    const previous = new Map(loadCatalogCache()?.backends.map((b) => [b.backend, b.models]));
+    const stored: Array<{ backend: string; models: BackendModel[] }> = [];
+    for (const [name, backend] of this.backends) {
+      try {
+        const models = await backend.listModels();
+        stored.push({ backend: name, models });
+      } catch (err) {
+        this.log(`[router] backend ${name} catalog failed: ${String(err)}`);
+        const lastKnown = previous.get(name);
+        if (lastKnown?.length) stored.push({ backend: name, models: lastKnown });
+      }
+    }
+    this.catalog = this.catalogFromBackendModels(stored);
+    if (stored.length > 0) saveCatalogCache(stored);
+  }
+
+  private async refreshCatalogInBackground(previous: { savedAtMs: number }): Promise<void> {
+    try {
+      await this.fetchAndStoreCatalog();
+      // Live sessions created from the stale cache get the fresh option set.
+      const models = await this.advertisedModels();
+      const current = this.config.defaultModel?.toLowerCase();
+      const modelId = current && models.some((m) => m.id === current) ? current : models[0]?.id;
+      if (modelId) {
+        for (const session of this.sessions.values()) {
+          this.emitUpdate(session.id, {
+            sessionUpdate: "config_option_update",
+            configOptions: [this.modelConfigOption(session.modelId, models)],
+          });
+        }
+      }
+    } catch (err) {
+      this.log(`[router] catalog background refresh failed: ${String(err)}`);
+    }
+    void previous;
+  }
+
+  /**
+   * Advertised catalog: every model appears under the backend that routing
+   * actually decides on, so picker grouping, per-model capabilities (reasoning
+   * levels) and real request routing never disagree. An id whose rule points at
+   * another backend is dropped here (that backend advertises its own id);
+   * models no backend can serve per the rules stay hidden rather than lying.
+   */
+  async advertisedModels(): Promise<Array<{ id: string; name: string; backend: string; backendModel: string; contextWindow?: number; reasoningLevels?: ReadonlyArray<string>; defaultReasoningLevel?: string }>> {
+    const cats = await this.buildCatalog();
+    const priority = this.config.harnessPriority ?? [];
+    const rank = (b: string) => {
+      const i = priority.indexOf(b);
+      return i >= 0 ? i : priority.length;
+    };
+    const only = this.config.onlyBackend;
+    const onlyModels = this.config.onlyModels;
+    const hidden = this.config.hiddenModels ?? [];
+    const isHidden = (m: { id: string; backendModel: string }) =>
+      hidden.some((h) => matchesModelPattern(m.id, h) || matchesModelPattern(m.backendModel, h));
+    const isAllowed = (m: { id: string; backendModel: string }) =>
+      !onlyModels || onlyModels.some((p) => matchesModelPattern(m.id, p) || matchesModelPattern(m.backendModel, p));
+    type Advertised = { id: string; name: string; backend: string; backendModel: string; contextWindow?: number; reasoningLevels?: ReadonlyArray<string>; defaultReasoningLevel?: string };
+    type Candidate = { model: (typeof cats)[number]["models"][number]; backend: string };
+    const candidates: Candidate[] = [];
+    for (const cat of [...cats].sort((a, b) => rank(a.backend) - rank(b.backend))) {
+      if (only && cat.backend !== only) continue;
+      for (const m of cat.models) {
+        if (!isHidden(m) && isAllowed(m)) candidates.push({ model: m, backend: cat.backend });
+      }
+    }
+    const byId = new Map<string, Advertised>();
+    const decisionById = new Map<string, ReturnType<typeof resolveModelRouting>>();
+    const decisionFor = (id: string) => {
+      if (!decisionById.has(id)) {
+        decisionById.set(id, resolveModelRouting(id, this.routingSettings, cats));
+      }
+      return decisionById.get(id) ?? null;
+    };
+    for (const { model: m, backend } of candidates) {
+      if (byId.has(m.id)) continue;
+      const decision = decisionFor(m.id);
+      // A rule pointing this id at a different backend: that backend advertises
+      // its own (possibly differently-spelled) id instead.
+      if (decision && decision.backend !== backend) continue;
+      byId.set(m.id, {
+        id: m.id,
+        name: ModelRouter.prettyModelName(backend, m.name, m.backendModel),
+        backend,
+        backendModel: m.backendModel,
+        contextWindow: m.contextWindow,
+        reasoningLevels: m.reasoningLevels,
+        defaultReasoningLevel: m.defaultReasoningLevel,
+      });
+    }
+    return [...byId.values()];
+  }
+
+  private static backendLabel(backend: string): string {
+    if (backend === "zcode") return "ZCode";
+    if (backend === "opencode") return "OpenCode";
+    return backend.charAt(0).toUpperCase() + backend.slice(1);
+  }
+
+  /** Human display name: "GLM-5.3 Flash", "DeepSeek V4.1 Flash (free)" — never raw ids. */
+  private static prettyModelName(backend: string, name: string, backendModel: string): string {
+    if (backend === "zcode") {
+      return (
+        name
+          .replaceAll("-", " ")
+          .trim()
+          .replace(/\bglm\b/gi, "GLM")
+          .replace(/\bgpt\b/gi, "GPT")
+          .replace(/\bflash\b/gi, "Flash") || name
+      );
+    }
+    // opencode ids look like "opencode-go/deepseek-v4.1-flash" — derive from the slug.
+    const slug = backendModel.split("/").pop() ?? backendModel;
+    const known: Record<string, string> = {
+      deepseek: "DeepSeek",
+      glm: "GLM",
+      gpt: "GPT",
+      kimi: "Kimi",
+      mimo: "Mimo",
+      minimax: "MiniMax",
+      qwen: "Qwen",
+      gemini: "Gemini",
+      grok: "Grok",
+      muse: "Muse",
+      beam: "Beam",
+      flint: "Flint",
+      hy3: "HY3",
+      hy4: "HY4",
+      iceman: "Iceman",
+      longcat: "Longcat",
+      nemotron: "Nemotron",
+      seaglass: "Seaglass",
+      tidepool: "Tidepool",
+    };
+    const words: string[] = [];
+    let suffix = "";
+    for (const token of slug.split("-")) {
+      if (token === "free" || token === "contributor") {
+        suffix = ` (${token})`;
+        continue;
+      }
+      words.push(known[token] ?? (token.charAt(0).toUpperCase() + token.slice(1)));
+    }
+    return words.join(" ") + suffix;
+  }
+
+  private static subProviderLabel(backendModel: string): string | null {
+    const providerId = backendModel.split("/")[0] ?? "";
+    switch (providerId) {
+      case "opencode-go-chat":
+      case "opencode-go":
+        return "OpenCode Go";
+      case "zai-api":
+        return "Z.ai API";
+      case "opencode":
+        return "OpenCode Free";
+      default:
+        return null;
+    }
+  }
+
+  private static modelDescription(m: { backend: string; backendModel: string; contextWindow?: number }): string {
+    const parts = [`via ${ModelRouter.backendLabel(m.backend)}`];
+    const sub = ModelRouter.subProviderLabel(m.backendModel);
+    if (sub) parts.push(sub);
+    if (m.contextWindow && m.contextWindow >= 1000) {
+      parts.push(`${Math.round(m.contextWindow / 1000)}k context`);
+    }
+    return parts.join(" · ");
+  }
+
+  /** Grouped by backend so the picker shows which harness serves each model. */
+  private modelConfigOption(currentValue: string, models: Awaited<ReturnType<ModelRouter["advertisedModels"]>>): AcpConfigOption {
+    const priority = this.config.harnessPriority ?? [];
+    const rank = (b: string) => {
+      const i = priority.indexOf(b);
+      return i >= 0 ? i : priority.length;
+    };
+    const backends = [...new Set(models.map((m) => m.backend))].sort((a, b) => rank(a) - rank(b));
+    const groups = backends.map((backend, i) => ({
+      groupId: `backend-${i}`,
+      name: ModelRouter.backendLabel(backend),
+      options: models
+        .filter((m) => m.backend === backend)
+        .map((m) => ({
+          value: m.id,
+          name: m.name,
+          description: ModelRouter.modelDescription(m),
+        })),
+    }));
+    return {
+      configId: "model",
+      name: "Model",
+      description: "Routed model — the router picks the harness that serves it.",
+      category: "model",
+      type: "select",
+      currentValue,
+      options: groups,
+    };
+  }
+
+  /**
+   * Reasoning-effort selector. Only offered for models that expose levels
+   * (zcode/zai). Deliberately uses a NEUTRAL category (not "thought_level"):
+   * T3 Code treats thought-level options as model-specific and strips them
+   * from other models' capabilities, so the reasoning control would only
+   * appear for whichever model happened to be current during the probe. A
+   * neutral category lands the descriptor in every model's shared
+   * capabilities — visible immediately for all models that support it.
+   */
+  private thoughtLevelOption(currentModel: { id: string; backend: string; reasoningLevels?: ReadonlyArray<string>; defaultReasoningLevel?: string } | undefined, currentValue?: string): AcpConfigOption | null {
+    const levels = currentModel?.reasoningLevels ?? [];
+    if (levels.length === 0) return null;
+    return {
+      configId: "thought_level",
+      name: "Reasoning",
+      description: "Reasoning effort for this model.",
+      category: "reasoning",
+      type: "select",
+      currentValue: currentValue ?? currentModel?.defaultReasoningLevel ?? levels[levels.length - 1]!,
+      options: levels.map((l) => ({ value: l, name: l })),
+    };
+  }
+
+  private async findAdvertisedModel(id: string) {
+    const models = await this.advertisedModels();
+    return models.find((m) => m.id === id.toLowerCase());
+  }
+
+  /** Full option set for a session: the grouped model list plus the reasoning selector (when the current model supports it). */
+  private async sessionConfigOptions(session: RouterSession): Promise<AcpConfigOption[]> {
+    const models = await this.advertisedModels();
+    const current = models.find((m) => m.id === session.modelId) ?? models[0];
+    const options = [this.modelConfigOption(session.modelId, models)];
+    const thought = this.thoughtLevelOption(current, session.thoughtLevel);
+    if (thought) options.push(thought);
+    return options;
+  }
+
+  /** Resolve the session's model to a backend + backend model ref. */
+  private async resolveBackend(session: RouterSession): Promise<{ backend: Backend; backendModel: string; routerModelId: string }> {
+    const cats = await this.buildCatalog();
+    const decision = resolveModelRouting(session.modelId, this.routingSettings, cats);
+    if (decision) {
+      const backend = this.backends.get(decision.backend);
+      if (!backend) throw new Error(`routing decided on unavailable backend ${decision.backend}`);
+      return { backend, backendModel: decision.backendModel, routerModelId: decision.id };
+    }
+    // No rule/catalog match: fall back to an exact advertised entry.
+    const models = await this.advertisedModels();
+    const exact = models.find((m) => m.id === session.modelId.toLowerCase());
+    if (exact) {
+      const backend = this.backends.get(exact.backend);
+      if (!backend) throw new Error(`model ${exact.id} backend unavailable`);
+      return { backend, backendModel: exact.backendModel, routerModelId: exact.id };
+    }
+    throw new Error(`no backend offers model "${session.modelId}"`);
+  }
+
+  private ensureBackendSession(session: RouterSession, backendName: string, backendModel: string): Promise<string> {
+    const existing = session.backendSessions.get(backendName);
+    if (typeof existing === "string") return Promise.resolve(existing);
+    const pending = session.pendingBackendSessions.get(backendName);
+    if (pending) return pending;
+    const backend = this.backends.get(backendName)!;
+    const promise = backend.createSession({ cwd: session.cwd, backendModel }).then(
+      (id) => {
+        session.pendingBackendSessions.delete(backendName);
+        session.backendSessions.set(backendName, id);
+        return id;
+      },
+      (err) => {
+        session.pendingBackendSessions.delete(backendName);
+        throw err;
+      },
+    );
+    session.pendingBackendSessions.set(backendName, promise);
+    return promise;
+  }
+
+  private flattenPrompt(blocks: AcpContentBlock[]): string {
+    const parts: string[] = [];
+    for (const b of blocks) {
+      if (b.type === "text" && typeof b.text === "string") parts.push(b.text);
+      else if (b.type === "resource_link") parts.push(`[context: ${b.uri}]`);
+      else if (b.type === "image") parts.push("[image attached — not forwarded by model-router v1]");
+      else if (b.type === "resource") parts.push("[resource attached — not forwarded by model-router v1]");
+    }
+    return parts.join("\n").trim();
+  }
+
+  private emitUpdate(sessionId: string, update: AcpSessionUpdate) {
+    this.rpc.notify("session/update", { sessionId, update });
+  }
+
+  // ---- ACP agent method handlers ----
+
+  async handleInitialize(): Promise<AcpInitializeResponse> {
+    // T3 Code's client detects ACP v2 by the presence of `info` in the
+    // initialize response ("info" in response). Without it the whole session
+    // is treated as v1, config-option normalization is skipped, and the
+    // runtime crashes reading our model option. Do not advertise
+    // `capabilities.session` — the router supports neither load nor resume.
+    return {
+      protocolVersion: 2,
+      info: { name: "model-router", version: "0.1.0" },
+      authMethods: [],
+    };
+  }
+
+  /**
+   * Models for a new session, bounded: the client's probe expects a fast
+   * session/new. If the catalog is still building (no cache yet), respond with
+   * a placeholder and push `config_option_update` once the real catalog lands.
+   */
+  private sessionCatalog(): Promise<Awaited<ReturnType<ModelRouter["advertisedModels"]>>> {
+    const timeout = new Promise<Awaited<ReturnType<ModelRouter["advertisedModels"]>>>(
+      (resolve) => setTimeout(() => resolve([]), 5_000),
+    );
+    return Promise.race([this.advertisedModels(), timeout]);
+  }
+
+  async handleSessionNew(params: { cwd?: string }): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }> {
+    const cwd = params.cwd ?? process.cwd();
+    const models = await this.sessionCatalog();
+    const defaultModelId = this.config.defaultModel?.toLowerCase();
+    const modelId =
+      defaultModelId && (models.length === 0 || models.some((m) => m.id === defaultModelId))
+        ? defaultModelId
+        : (models[0]?.id ?? defaultModelId ?? "default");
+    const id = `r-${this.nextSessionId++}`;
+    const session: RouterSession = {
+      id,
+      cwd,
+      modelId,
+      backendSessions: new Map(),
+      pendingBackendSessions: new Map(),
+    };
+    this.sessions.set(id, session);
+    const configOptions = await this.sessionConfigOptions(session);
+    this.log(`[router] session ${id} created (cwd ${cwd}), model ${session.modelId} (${models.length} advertised)`);
+    return { sessionId: id, configOptions };
+  }
+
+  async handleSetConfigOption(params: { sessionId?: string; configId?: string; value?: unknown }): Promise<{ configOptions: AcpConfigOption[] }> {
+    const session = params.sessionId ? this.sessions.get(params.sessionId) : undefined;
+    if (!session) throw new Error(`unknown session ${String(params.sessionId)}`);
+    const models = await this.sessionCatalog();
+
+    if (params.configId === "thought_level") {
+      const current = models.find((m) => m.id === session.modelId);
+      const allowed = current?.reasoningLevels ?? [];
+      const next = String(params.value ?? "").toLowerCase();
+      if (allowed.length > 0 && !allowed.includes(next)) {
+        throw new Error(`unknown reasoning level "${next}" for ${session.modelId}`);
+      }
+      session.thoughtLevel = next;
+      this.log(`[router] session ${session.id} thought level → ${next}`);
+      const configOptions = await this.sessionConfigOptions(session);
+      this.emitUpdate(session.id, { sessionUpdate: "config_option_update", configOptions });
+      return { configOptions };
+    }
+
+    if (params.configId !== "model") return { configOptions: [] };
+    const next = String(params.value ?? "").trim().toLowerCase();
+    if (!next) throw new Error("empty model id");
+    // Unknown ids are accepted (e.g. T3 Code custom models); routing resolves
+    // them at prompt time — rules first, then catalog, then backend pass-through.
+    session.modelId = next;
+    // A model switch resets the reasoning level to the new model's default.
+    session.thoughtLevel = undefined;
+    const configOptions = await this.sessionConfigOptions(session);
+    if (models.length > 0) {
+      this.emitUpdate(session.id, { sessionUpdate: "config_option_update", configOptions });
+    }
+    this.log(`[router] session ${session.id} model → ${next}`);
+    // ACP requires the full option set in the response.
+    return { configOptions };
+  }
+
+  async handleSessionPrompt(params: { sessionId?: string; prompt?: AcpContentBlock[] }): Promise<{ stopReason: string }> {
+    const session = params.sessionId ? this.sessions.get(params.sessionId) : undefined;
+    if (!session) throw new Error(`unknown session ${String(params.sessionId)}`);
+    const text = this.flattenPrompt(params.prompt ?? []);
+    if (!text) return { stopReason: "end_turn" };
+
+    const { backend, backendModel } = await this.resolveBackend(session);
+    const backendSessionId = await this.ensureBackendSession(session, backend.name, backendModel);
+    this.activeTurns.set(session.id, { backend: backend.name, backendSessionId });
+    try {
+      const turn = await backend.prompt(
+        backendSessionId,
+        text,
+        (update) => this.emitUpdate(session.id, update),
+        { reasoningLevel: session.thoughtLevel },
+      );
+      return { stopReason: turn.stopReason };
+    } finally {
+      this.activeTurns.delete(session.id);
+    }
+  }
+
+  async handleCancel(params: { sessionId?: string }): Promise<void> {
+    const session = params.sessionId ? this.sessions.get(params.sessionId) : undefined;
+    if (!session) return;
+    const active = this.activeTurns.get(session.id);
+    if (!active) return;
+    const backend = this.backends.get(active.backend);
+    await backend?.cancel(active.backendSessionId);
+  }
+
+  async dispose(): Promise<void> {
+    for (const [, backend] of this.backends) {
+      await backend.dispose().catch(() => {});
+    }
+  }
+}

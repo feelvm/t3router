@@ -1,0 +1,9 @@
+node_modules/
+dist/
+probe/*.log
+probe/*.jsonl
+probe/ws/
+smoke-stderr*.log
+router.json
+
+smoke-*.log

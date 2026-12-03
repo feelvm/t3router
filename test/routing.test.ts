@@ -1,0 +1,106 @@
+import { describe, expect, it } from "vitest";
+
+import { resolveModelRouting, type RoutingBackendCatalog, type RoutingSettings } from "../src/routing.ts";
+
+const catalogs: RoutingBackendCatalog[] = [
+  {
+    backend: "zcode",
+    models: [
+      { id: "glm-5.3-flash", name: "GLM-5.3-Flash", backend: "zcode", backendModel: "zai-api/GLM-5.3-Flash" },
+      { id: "glm-5.4", name: "GLM-5.4", backend: "zcode", backendModel: "zai-api/GLM-5.4" },
+      { id: "kimi-k3.1-pro", name: "kimi-k3.1-pro", backend: "zcode", backendModel: "opencode-go-chat/kimi-k3.1-pro" },
+    ],
+  },
+  {
+    backend: "opencode",
+    models: [
+      {
+        id: "deepseek-v4.1-flash",
+        name: "DeepSeek V4.1 Flash",
+        backend: "opencode",
+        backendModel: "opencode-go/deepseek-v4.1-flash",
+      },
+      {
+        id: "glm-5.3-flash-free",
+        name: "GLM 5.3 Flash (free)",
+        backend: "opencode",
+        backendModel: "opencode/glm-5.3-flash-free",
+        aliases: ["glm-5.3-flash free"],
+      },
+    ],
+  },
+];
+
+const settings: RoutingSettings = {
+  enabled: true,
+  rules: [
+    { match: "glm-5.3-flash", backend: "zcode" },
+    { match: "deepseek*", backend: "opencode" },
+  ],
+  harnessPriority: ["zcode", "opencode"],
+};
+
+describe("resolveModelRouting", () => {
+  it("rule wins over catalog order", () => {
+    const d = resolveModelRouting("glm-5.3-flash", settings, catalogs);
+    expect(d).toMatchObject({ backend: "zcode", backendModel: "zai-api/GLM-5.3-Flash", matchedBy: "rule-exact" });
+  });
+
+  it("rule wildcard routes deepseek to opencode", () => {
+    const d = resolveModelRouting("DeepSeek-V4.1-Flash", settings, catalogs);
+    expect(d).toMatchObject({ backend: "opencode", backendModel: "opencode-go/deepseek-v4.1-flash" });
+  });
+
+  it("wildcard prefix matches", () => {
+    const d = resolveModelRouting("deepseek-v4.1-flash-lite", settings, catalogs);
+    expect(d?.backend).toBe("opencode");
+    expect(d?.matchedBy).toBe("rule-wildcard");
+  });
+
+  it("falls back to priority order when no rule matches", () => {
+    const s = { ...settings, rules: [] };
+    const d = resolveModelRouting("kimi-k3.1-pro", s, catalogs);
+    expect(d).toMatchObject({ backend: "zcode", matchedBy: "slug" });
+  });
+
+  it("auto-match matches backendModel ref directly", () => {
+    const s = { ...settings, rules: [] };
+    const d = resolveModelRouting("zai-api/GLM-5.4", s, catalogs);
+    expect(d).toMatchObject({ backend: "zcode", backendModel: "zai-api/GLM-5.4", matchedBy: "slug" });
+  });
+
+  it("matches by display name via aliases tier", () => {
+    const s = { ...settings, rules: [] };
+    const d = resolveModelRouting("deepseek v4.1 flash", s, catalogs);
+    expect(d).toMatchObject({ backend: "opencode", matchedBy: "name" });
+  });
+
+  it("suffix match resolves sub-provider prefixed ids", () => {
+    const s = { ...settings, rules: [] };
+    const d = resolveModelRouting("glm-5.3-flash-free", s, catalogs);
+    expect(d).toMatchObject({ backend: "opencode", backendModel: "opencode/glm-5.3-flash-free" });
+  });
+
+  it("returns null when nothing matches", () => {
+    const s = { ...settings, rules: [] };
+    expect(resolveModelRouting("gpt-9-nonexistent", s, catalogs)).toBeNull();
+  });
+
+  it("rule with exact backend catalog model resolves the backend ref", () => {
+    const s: RoutingSettings = { enabled: true, rules: [{ match: "kimi*", backend: "zcode" }], harnessPriority: [] };
+    const d = resolveModelRouting("kimi-k3.1-pro", s, catalogs);
+    expect(d).toMatchObject({ backend: "zcode", backendModel: "opencode-go-chat/kimi-k3.1-pro" });
+  });
+
+  it("rule without catalog match passes the requested id through to the backend", () => {
+    const s: RoutingSettings = { enabled: true, rules: [{ match: "kimi*", backend: "zcode" }], harnessPriority: [] };
+    const d = resolveModelRouting("kimi", s, catalogs);
+    expect(d).toMatchObject({ backend: "zcode", backendModel: "kimi" });
+  });
+
+  it("priority order breaks catalog ties", () => {
+    const s = { ...settings, rules: [], harnessPriority: ["opencode", "zcode"] };
+    const d = resolveModelRouting("glm-5.3-flash-free", s, catalogs);
+    expect(d?.backend).toBe("opencode");
+  });
+});

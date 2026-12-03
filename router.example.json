@@ -1,0 +1,21 @@
+{
+  "backends": {
+    "zcode": {
+      "enabled": true,
+      "mode": "yolo",
+      "reasoningLevel": "max"
+    },
+    "opencode": {
+      "enabled": true,
+      "command": "opencode",
+      "args": ["acp"]
+    }
+  },
+  "rules": [
+    { "match": "glm*", "backend": "zcode" },
+    { "match": "deepseek*", "backend": "opencode" }
+  ],
+  "harnessPriority": ["zcode", "opencode"],
+  "defaultModel": "glm-5.3-flash",
+  "onlyModels": ["glm*", "*deepseek*"]
+}
