@@ -1,0 +1,32 @@
+import { describe, expect, it } from "vitest";
+import { prettyModelName } from "../src/modelNames.ts";
+
+describe("prettyModelName", () => {
+  it("keeps the family/version hyphen for zcode GLM models", () => {
+    expect(prettyModelName("zcode", "glm-5.3-flash", "zai-api/GLM-5.3-Flash")).toBe(
+      "GLM-5.3 Flash",
+    );
+    expect(prettyModelName("zcode", "glm-5.4", "zai-api/GLM-5.4")).toBe("GLM-5.4");
+  });
+
+  it("formats opencode-go GLM models as GLM-5.4", () => {
+    expect(prettyModelName("opencode", "OpenCode Go / GLM-5.4", "opencode-go/glm-5.4")).toBe(
+      "GLM-5.4",
+    );
+    expect(prettyModelName("opencode", "OpenCode Go / GLM-5.3-Flash", "opencode-go/glm-5.3-flash")).toBe(
+      "GLM-5.3 Flash",
+    );
+  });
+
+  it("formats other opencode families and suffixes", () => {
+    expect(
+      prettyModelName("opencode", "OpenCode Go / DeepSeek V4.1 Flash 1017", "opencode-go/deepseek-v4.1-flash"),
+    ).toBe("DeepSeek V4.1 Flash");
+    expect(prettyModelName("opencode", "OpenCode / DeepSeek V4.1 Flash Free", "opencode/deepseek-v4.1-flash-free")).toBe(
+      "DeepSeek V4.1 Flash (free)",
+    );
+    expect(prettyModelName("opencode", "OpenCode Go / GPT-6 Luna", "opencode-go/gpt-6-luna")).toBe(
+      "GPT-6 Luna",
+    );
+  });
+});

@@ -22,8 +22,11 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
 - **`onlyModels`** allowlist: advertise only models matching these patterns (exact, suffix after
   `/`, `glm*` prefix, `*free` suffix, `*deepseek*` contains). Everything else stays out of the
   picker but remains routable when explicitly requested (e.g. T3 Code custom models).
-- **Display names**: picker names are humanized ("GLM-5.3 Flash", "DeepSeek V4.1 Flash (free)");
-  the raw ids stay as option values for routing.
+- **Display names**: picker names are humanized ("GLM-5.4", "GLM-5.3 Flash",
+  "DeepSeek V4.1 Flash (free)"); the raw ids stay as option values for routing.
+- **Per-model overrides**: an exact rule beats the family wildcard, so
+  `{ "match": "glm-5.4", "backend": "opencode", "model": "opencode-go/glm-5.4" }` keeps
+  `glm-5.4` on OpenCode Go while other `glm*` ids go to ZCode.
 - **ZCode builtin config mirror**: some ZCode installs keep `zcode-builtin.json` at
   `<app>/resources/config/provider/` while headless CLI runs look next to the CLI binary. The
   router mirrors the app's own copy to `<cliDir>/provider/` before spawning (additive,
@@ -84,7 +87,7 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
   (6h TTL, stale-while-revalidate) so every T3 Code probe/respawn answers `session/new` in
   milliseconds. Delete the file to force a rebuild.
 - **Model ids**: the advertised ids are the backends' labels lowercased (e.g. `glm-5.3-flash`,
-  `deepseek-v4.1-flash`). T3 Code custom models may use either the router id or the backend ref
+  `glm-5.4`, `deepseek-v4.1-flash`). T3 Code custom models may use either the router id or the backend ref
   (`zai-api/GLM-5.3-Flash`) — both resolve. Reasoning effort is fixed by `zcode.reasoningLevel`
   in `router.json` (custom-model capability settings are not forwarded in v1).
 - zcode backend: sessions run in the ZCode CLI's app-server with your ZCode/z.ai login; the model

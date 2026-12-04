@@ -21,6 +21,12 @@ const catalogs: RoutingBackendCatalog[] = [
         backendModel: "opencode-go/deepseek-v4.1-flash",
       },
       {
+        id: "opencode go / glm-5.4",
+        name: "GLM-5.4",
+        backend: "opencode",
+        backendModel: "opencode-go/glm-5.4",
+      },
+      {
         id: "glm-5.3-flash-free",
         name: "GLM 5.3 Flash (free)",
         backend: "opencode",
@@ -49,6 +55,23 @@ describe("resolveModelRouting", () => {
   it("rule wildcard routes deepseek to opencode", () => {
     const d = resolveModelRouting("DeepSeek-V4.1-Flash", settings, catalogs);
     expect(d).toMatchObject({ backend: "opencode", backendModel: "opencode-go/deepseek-v4.1-flash" });
+  });
+
+  it("exact GLM-5.4 rule routes the suffixed opencode option to opencode-go", () => {
+    const s: RoutingSettings = {
+      enabled: true,
+      rules: [
+        { match: "glm-5.4", backend: "opencode", model: "opencode-go/glm-5.4" },
+        { match: "glm*", backend: "zcode" },
+      ],
+      harnessPriority: ["zcode", "opencode"],
+    };
+    const d = resolveModelRouting("opencode go / glm-5.4", s, catalogs);
+    expect(d).toMatchObject({
+      backend: "opencode",
+      backendModel: "opencode-go/glm-5.4",
+      matchedBy: "rule-suffix",
+    });
   });
 
   it("wildcard prefix matches", () => {

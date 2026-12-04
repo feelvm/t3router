@@ -12,10 +12,11 @@
     }
   },
   "rules": [
+    { "match": "glm-5.4", "backend": "opencode", "model": "opencode-go/glm-5.4" },
     { "match": "glm*", "backend": "zcode" },
     { "match": "deepseek*", "backend": "opencode" }
   ],
   "harnessPriority": ["zcode", "opencode"],
   "defaultModel": "glm-5.3-flash",
-  "onlyModels": ["glm*", "*deepseek*"]
+  "onlyModels": ["glm*", "*glm-5.4*", "*deepseek*"]
 }

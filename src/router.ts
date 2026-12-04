@@ -28,6 +28,7 @@ import type { Backend, BackendModel } from "./backends/types.ts";
 import { ZcodeBackend } from "./backends/zcode.ts";
 import { OpencodeBackend } from "./backends/opencode.ts";
 import { isCacheFresh, loadCatalogCache, saveCatalogCache } from "./catalogCache.ts";
+import { prettyModelName } from "./modelNames.ts";
 
 interface RouterSession {
   id: string;
@@ -252,7 +253,7 @@ export class ModelRouter {
       if (decision && decision.backend !== backend) continue;
       byId.set(m.id, {
         id: m.id,
-        name: ModelRouter.prettyModelName(backend, m.name, m.backendModel),
+        name: prettyModelName(backend, m.name, m.backendModel),
         backend,
         backendModel: m.backendModel,
         contextWindow: m.contextWindow,
@@ -267,53 +268,6 @@ export class ModelRouter {
     if (backend === "zcode") return "ZCode";
     if (backend === "opencode") return "OpenCode";
     return backend.charAt(0).toUpperCase() + backend.slice(1);
-  }
-
-  /** Human display name: "GLM-5.3 Flash", "DeepSeek V4.1 Flash (free)" — never raw ids. */
-  private static prettyModelName(backend: string, name: string, backendModel: string): string {
-    if (backend === "zcode") {
-      return (
-        name
-          .replaceAll("-", " ")
-          .trim()
-          .replace(/\bglm\b/gi, "GLM")
-          .replace(/\bgpt\b/gi, "GPT")
-          .replace(/\bflash\b/gi, "Flash") || name
-      );
-    }
-    // opencode ids look like "opencode-go/deepseek-v4.1-flash" — derive from the slug.
-    const slug = backendModel.split("/").pop() ?? backendModel;
-    const known: Record<string, string> = {
-      deepseek: "DeepSeek",
-      glm: "GLM",
-      gpt: "GPT",
-      kimi: "Kimi",
-      mimo: "Mimo",
-      minimax: "MiniMax",
-      qwen: "Qwen",
-      gemini: "Gemini",
-      grok: "Grok",
-      muse: "Muse",
-      beam: "Beam",
-      flint: "Flint",
-      hy3: "HY3",
-      hy4: "HY4",
-      iceman: "Iceman",
-      longcat: "Longcat",
-      nemotron: "Nemotron",
-      seaglass: "Seaglass",
-      tidepool: "Tidepool",
-    };
-    const words: string[] = [];
-    let suffix = "";
-    for (const token of slug.split("-")) {
-      if (token === "free" || token === "contributor") {
-        suffix = ` (${token})`;
-        continue;
-      }
-      words.push(known[token] ?? (token.charAt(0).toUpperCase() + token.slice(1)));
-    }
-    return words.join(" ") + suffix;
   }
 
   private static subProviderLabel(backendModel: string): string | null {
