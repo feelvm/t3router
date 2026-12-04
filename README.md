@@ -81,6 +81,10 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
 - **Electron**: T3 Code runs ACP agents under Electron with `ELECTRON_RUN_AS_NODE=1`; the zcode
   backend re-applies the flag for its own CLI child, and the opencode backend falls back through
   common install paths when PATH is stripped.
+- **ACP v2 turn completion**: T3 Code's v2 client keeps `session/prompt` pending until the agent
+  sends a `state_update` with `state: "idle"` for the session; the prompt response's `stopReason`
+  alone does not settle the turn. The router emits that idle update (carrying the backend's stop
+  reason) immediately before answering the prompt, so a finished output also finishes the thread.
 - **Diagnostics**: the router always logs to `~/.model-router/router.log` (truncated at 2MB).
   When a turn fails in T3 Code, check this file first — `--verbose` additionally mirrors the log
   to stderr.

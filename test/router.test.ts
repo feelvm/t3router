@@ -1,0 +1,112 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { ModelRouter } from "../src/router.ts";
+import type { NdjsonRpc } from "../src/jsonrpc.ts";
+import type { Backend, BackendTurn } from "../src/backends/types.ts";
+
+const notifications: Array<{ method: string; params: Record<string, unknown> }> = [];
+
+function fakeRpc(): NdjsonRpc {
+  return {
+    notify: (method: string, params: Record<string, unknown>) => {
+      notifications.push({ method, params });
+    },
+    request: async () => ({}),
+  } as unknown as NdjsonRpc;
+}
+
+function fakeBackend(stopReason: BackendTurn["stopReason"]): Backend {
+  return {
+    name: "fake",
+    ensureStarted: async () => {},
+    listModels: async () => [],
+    createSession: async () => "fake-session",
+    prompt: async (_sessionId, _text, onEvent) => {
+      onEvent({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done" } });
+      return { stopReason };
+    },
+    cancel: async () => {},
+    dispose: async () => {},
+  };
+}
+
+describe("ModelRouter turn completion", () => {
+  let home: string;
+  let previousHome: string | undefined;
+  let previousUserProfile: string | undefined;
+  let router: ModelRouter | undefined;
+
+  beforeEach(() => {
+    notifications.length = 0;
+    home = mkdtempSync(join(tmpdir(), "model-router-test-"));
+    previousHome = process.env["HOME"];
+    previousUserProfile = process.env["USERPROFILE"];
+    process.env["HOME"] = home;
+    process.env["USERPROFILE"] = home;
+  });
+
+  afterEach(async () => {
+    await router?.dispose();
+    router = undefined;
+    if (previousHome === undefined) delete process.env["HOME"];
+    else process.env["HOME"] = previousHome;
+    if (previousUserProfile === undefined) delete process.env["USERPROFILE"];
+    else process.env["USERPROFILE"] = previousUserProfile;
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  function makeRouter(): ModelRouter {
+    const configPath = join(home, "router.json");
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        backends: { zcode: { enabled: false }, opencode: { enabled: false } },
+        rules: [{ match: "test-model", backend: "fake", model: "fake/model" }],
+        staticModels: [{ id: "test-model", name: "Test Model", backend: "fake", backendModel: "fake/model" }],
+        defaultModel: "test-model",
+        harnessPriority: ["fake"],
+      }),
+    );
+    return new ModelRouter(fakeRpc(), configPath, () => {});
+  }
+
+  it("emits an idle state_update so ACP v2 clients can settle the prompt", async () => {
+    router = makeRouter();
+    (router as unknown as { backends: Map<string, Backend> }).backends.set("fake", fakeBackend("end_turn"));
+    const { sessionId } = await router.handleSessionNew({ cwd: home });
+
+    const result = await router.handleSessionPrompt({
+      sessionId,
+      prompt: [{ type: "text", text: "hello" }],
+    });
+
+    expect(result).toEqual({ stopReason: "end_turn" });
+    expect(notifications).toContainEqual({
+      method: "session/update",
+      params: {
+        sessionId,
+        update: { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" },
+      },
+    });
+    // The idle update must be the last thing the client sees before the prompt response.
+    expect(notifications.at(-1)?.params).toMatchObject({
+      sessionId,
+      update: { sessionUpdate: "state_update", state: "idle" },
+    });
+  });
+
+  it("preserves non-success stop reasons in the idle update", async () => {
+    router = makeRouter();
+    (router as unknown as { backends: Map<string, Backend> }).backends.set("fake", fakeBackend("cancelled"));
+    const { sessionId } = await router.handleSessionNew({ cwd: home });
+
+    await router.handleSessionPrompt({ sessionId, prompt: [{ type: "text", text: "hello" }] });
+
+    expect(notifications.at(-1)?.params).toMatchObject({
+      update: { sessionUpdate: "state_update", state: "idle", stopReason: "cancelled" },
+    });
+  });
+});

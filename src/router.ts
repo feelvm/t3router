@@ -419,6 +419,17 @@ export class ModelRouter {
     this.rpc.notify("session/update", { sessionId, update });
   }
 
+  /**
+   * ACP v2 completion signal. T3 Code's client keeps `session/prompt` pending
+   * until it receives an `idle` state_update for the session — the prompt
+   * response's stopReason alone does not settle the turn. Emit this before
+   * returning the response, otherwise the thread stays "working" forever after
+   * the model has finished streaming.
+   */
+  private emitTurnIdle(sessionId: string, stopReason: string) {
+    this.emitUpdate(sessionId, { sessionUpdate: "state_update", state: "idle", stopReason });
+  }
+
   // ---- ACP agent method handlers ----
 
   async handleInitialize(): Promise<AcpInitializeResponse> {
@@ -508,7 +519,10 @@ export class ModelRouter {
     const session = params.sessionId ? this.sessions.get(params.sessionId) : undefined;
     if (!session) throw new Error(`unknown session ${String(params.sessionId)}`);
     const text = this.flattenPrompt(params.prompt ?? []);
-    if (!text) return { stopReason: "end_turn" };
+    if (!text) {
+      this.emitTurnIdle(session.id, "end_turn");
+      return { stopReason: "end_turn" };
+    }
 
     const { backend, backendModel } = await this.resolveBackend(session);
     const backendSessionId = await this.ensureBackendSession(session, backend.name, backendModel);
@@ -520,6 +534,7 @@ export class ModelRouter {
         (update) => this.emitUpdate(session.id, update),
         { reasoningLevel: session.thoughtLevel },
       );
+      this.emitTurnIdle(session.id, turn.stopReason);
       return { stopReason: turn.stopReason };
     } catch (err) {
       this.log(

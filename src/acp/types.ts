@@ -96,6 +96,19 @@ export type AcpSessionUpdate =
     }
   | { sessionUpdate: "config_option_update"; configOptions: AcpConfigOption[] }
   | { sessionUpdate: "current_mode_update"; currentModeId: string }
+  | {
+      /**
+       * ACP v2 foreground-state update. T3 Code's v2 client settles the
+       * `session/prompt` call only after an `idle` state update for the
+       * session, so agents must send one when a turn ends (a prompt response
+       * alone leaves the thread spinning).
+       */
+      sessionUpdate: "state_update";
+      state: "running" | "idle" | "requires_action" | string;
+      stopReason?: string | null;
+      usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number } | null;
+      error?: unknown;
+    }
   | { sessionUpdate: "usage_update"; used: number; size: number }
   | { sessionUpdate: "session_info_update"; [k: string]: unknown }
   | { sessionUpdate: string; [k: string]: unknown };
