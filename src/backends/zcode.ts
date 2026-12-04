@@ -45,6 +45,13 @@ interface ZcodeCatalogEntry {
   properties?: { inputFormat?: { supportsText?: boolean; supportsImage?: boolean } };
 }
 
+interface ZcodePendingTurn {
+  resolve: (turn: BackendTurn) => void;
+  reject: (err: Error) => void;
+  onEvent: BackendEventHandler;
+  idleTimer?: NodeJS.Timeout;
+}
+
 interface ZcodeSessionState {
   sessionId: string;
   /** Backend model ref ("providerId/modelId") this session was created with. */
@@ -54,12 +61,40 @@ interface ZcodeSessionState {
   /** Last seen context window size, for usage_update's `size`. */
   contextWindow?: number;
   /** Pending prompt resolver (one active turn per session). */
-  pendingTurn?: {
-    resolve: (turn: BackendTurn) => void;
-    reject: (err: Error) => void;
-    onEvent: BackendEventHandler;
-  };
+  pendingTurn?: ZcodePendingTurn;
   cancelled?: boolean;
+}
+
+/** A turn with no app-server events for this long is treated as failed. */
+export const ZCODE_TURN_IDLE_TIMEOUT_MS = 10 * 60_000;
+
+export type ZcodeTurnCompletion =
+  | { type: "stop"; stopReason: "end_turn" | "cancelled" | "max_turn_requests" }
+  | { type: "error"; code: string; message: string };
+
+/**
+ * `turn.completed` carries a resultType. Only `success` (and absent, for old
+ * builds) means the turn actually finished cleanly; budget/turn/tool limits
+ * and execution errors must reach the client as failures, not `end_turn`.
+ */
+export function interpretTurnCompleted(payload: Record<string, unknown>): ZcodeTurnCompletion {
+  const resultType = typeof payload.resultType === "string" ? payload.resultType : "success";
+  switch (resultType) {
+    case "success":
+      return { type: "stop", stopReason: "end_turn" };
+    case "cancelled":
+      return { type: "stop", stopReason: "cancelled" };
+    case "error_max_turns":
+      return { type: "stop", stopReason: "max_turn_requests" };
+    default: {
+      const response = typeof payload.response === "string" ? payload.response.trim() : "";
+      return {
+        type: "error",
+        code: `zcode_${resultType}`,
+        message: response || `ZCode ended the turn with ${resultType}`,
+      };
+    }
+  }
 }
 
 export class ZcodeBackend implements Backend {
@@ -118,8 +153,11 @@ export class ZcodeBackend implements Backend {
       this.proc = null;
       this.starting = null;
       for (const [, state] of this.sessions) {
-        state.pendingTurn?.reject(new BackendError("zcode app-server exited mid-turn"));
+        const pending = state.pendingTurn;
+        if (!pending) continue;
         state.pendingTurn = undefined;
+        this.clearTurnIdleTimeout(pending);
+        pending.reject(new BackendError("zcode app-server exited mid-turn", "zcode_server_exited"));
       }
     });
   }
@@ -145,8 +183,11 @@ export class ZcodeBackend implements Backend {
     };
     if (!p.sessionId || !p.type) return;
     const state = this.sessions.get(p.sessionId);
-    if (!state?.pendingTurn) return;
-    const emit = state.pendingTurn.onEvent;
+    const pending = state?.pendingTurn;
+    if (!state || !pending) return;
+    const emit = pending.onEvent;
+    // Any event proves the turn is still alive; reset the stall watchdog.
+    this.armTurnIdleTimeout(state);
 
     switch (p.type) {
       case "session.updated": {
@@ -166,6 +207,8 @@ export class ZcodeBackend implements Backend {
         } else if (kind === "reasoning_delta") {
           const chunk: AcpContentBlock = { type: "text", text: delta };
           emit({ sessionUpdate: "agent_thought_chunk", content: chunk });
+        } else if (kind === "error") {
+          this.failTurn(state, pending, new BackendError(delta, "zcode_stream_error"));
         }
         return;
       }
@@ -174,8 +217,7 @@ export class ZcodeBackend implements Backend {
         return;
       }
       case "turn.completed": {
-        const resolve = state.pendingTurn.resolve;
-        state.pendingTurn = undefined;
+        const completion = interpretTurnCompleted(p.payload ?? {});
         // Context gauge: totalTokens so far against the model's context window.
         const usage = p.payload?.usage as
           | { totalTokens?: number; inputTokens?: number; outputTokens?: number }
@@ -186,12 +228,15 @@ export class ZcodeBackend implements Backend {
         if (used !== undefined && (state.contextWindow ?? 0) > 0) {
           emit({ sessionUpdate: "usage_update", used, size: state.contextWindow! });
         }
-        resolve({ stopReason: "end_turn" });
+        if (completion.type === "error") {
+          this.log(`[zcode] turn failed (${completion.code}): ${completion.message}`);
+          this.failTurn(state, pending, new BackendError(completion.message, completion.code));
+          return;
+        }
+        this.finishTurn(state, pending, completion.stopReason);
         return;
       }
       case "turn.failed": {
-        const reject = state.pendingTurn.reject;
-        state.pendingTurn = undefined;
         // payload.error is {type, message, stack?}; older shapes may carry strings.
         const err = p.payload?.error as { message?: string } | string | undefined;
         const msg =
@@ -199,12 +244,72 @@ export class ZcodeBackend implements Backend {
           (p.payload?.errorMessage as string | undefined) ||
           (typeof err === "string" && err) ||
           "zcode turn failed";
-        reject(new BackendError(msg, "zcode_turn_failed"));
+        this.log(`[zcode] turn.failed: ${msg}`);
+        this.failTurn(state, pending, new BackendError(msg, "zcode_turn_failed"));
+        return;
+      }
+      case "session.closed": {
+        this.log("[zcode] session closed mid-turn");
+        this.failTurn(
+          state,
+          pending,
+          new BackendError("ZCode session closed before the turn finished", "zcode_session_closed"),
+        );
+        return;
+      }
+      case "session/lifecycle/changed": {
+        const lifecycle = p.payload?.state;
+        if (lifecycle !== "faulted" && lifecycle !== "stopping" && lifecycle !== "unloaded") return;
+        const lastError = p.payload?.lastError as { message?: string } | undefined;
+        const msg = lastError?.message ?? `ZCode session became ${lifecycle} mid-turn`;
+        this.log(`[zcode] lifecycle ${lifecycle}: ${msg}`);
+        this.failTurn(state, pending, new BackendError(msg, "zcode_session_unavailable"));
         return;
       }
       default:
         return;
     }
+  }
+
+  private finishTurn(state: ZcodeSessionState, pending: ZcodePendingTurn, stopReason: string): void {
+    if (state.pendingTurn === pending) state.pendingTurn = undefined;
+    this.clearTurnIdleTimeout(pending);
+    pending.resolve({ stopReason });
+  }
+
+  private failTurn(state: ZcodeSessionState, pending: ZcodePendingTurn, error: Error): void {
+    if (state.pendingTurn === pending) state.pendingTurn = undefined;
+    this.clearTurnIdleTimeout(pending);
+    if (state.cancelled) pending.resolve({ stopReason: "cancelled" });
+    else pending.reject(error);
+  }
+
+  private clearTurnIdleTimeout(pending: ZcodePendingTurn): void {
+    if (pending.idleTimer) {
+      clearTimeout(pending.idleTimer);
+      pending.idleTimer = undefined;
+    }
+  }
+
+  private armTurnIdleTimeout(state: ZcodeSessionState): void {
+    const pending = state.pendingTurn;
+    if (!pending) return;
+    this.clearTurnIdleTimeout(pending);
+    const timeoutMs = this.config.turnIdleTimeoutMs ?? ZCODE_TURN_IDLE_TIMEOUT_MS;
+    pending.idleTimer = setTimeout(() => {
+      if (state.pendingTurn !== pending) return;
+      const minutes = Math.max(1, Math.round(timeoutMs / 60_000));
+      this.log(`[zcode] turn stalled (no events for ${timeoutMs}ms, session ${state.sessionId})`);
+      this.failTurn(
+        state,
+        pending,
+        new BackendError(
+          `ZCode stopped responding for ${minutes} minute(s). The provider may be out of usage or the request stalled.`,
+          "zcode_turn_stalled",
+        ),
+      );
+    }, timeoutMs);
+    pending.idleTimer.unref?.();
   }
 
   async listModels(): Promise<BackendModel[]> {
@@ -320,11 +425,13 @@ export class ZcodeBackend implements Backend {
     // Subscribe (idempotent) so turn events stream as session/event notifications.
     await this.rpc!.request("session/subscribe", { sessionId, deliveryKind: "desktop-continuous" });
 
+    state.cancelled = false;
     const [providerId, modelId] = splitRef(state.modelRef);
     const reasoning = opts?.reasoningLevel ?? state.reasoningLevel ?? "max";
 
     return new Promise<BackendTurn>((resolve, reject) => {
       state.pendingTurn = { resolve, reject, onEvent };
+      this.armTurnIdleTimeout(state);
       this.rpc!
         .request("session/send", {
           sessionId,
@@ -337,13 +444,17 @@ export class ZcodeBackend implements Backend {
             typeof accepted === "object" &&
             (accepted as { accepted?: boolean }).accepted === false
           ) {
+            const pending = state.pendingTurn;
             state.pendingTurn = undefined;
+            if (pending) this.clearTurnIdleTimeout(pending);
             reject(new BackendError("zcode rejected session/send", "zcode_send_rejected"));
           }
         })
         .catch((err) => {
           if (state.pendingTurn) {
+            const pending = state.pendingTurn;
             state.pendingTurn = undefined;
+            this.clearTurnIdleTimeout(pending);
             reject(err instanceof Error ? err : new BackendError(String(err)));
           }
         });
@@ -361,9 +472,10 @@ export class ZcodeBackend implements Backend {
       // Best effort; the turn may already be finishing.
     }
     if (state.pendingTurn) {
-      const resolve = state.pendingTurn.resolve;
+      const pending = state.pendingTurn;
       state.pendingTurn = undefined;
-      resolve({ stopReason: "cancelled" });
+      this.clearTurnIdleTimeout(pending);
+      pending.resolve({ stopReason: "cancelled" });
     }
   }
 
@@ -378,8 +490,11 @@ export class ZcodeBackend implements Backend {
 
   async dispose(): Promise<void> {
     for (const [, state] of this.sessions) {
-      state.pendingTurn?.resolve({ stopReason: "cancelled" });
+      const pending = state.pendingTurn;
+      if (!pending) continue;
       state.pendingTurn = undefined;
+      this.clearTurnIdleTimeout(pending);
+      pending.resolve({ stopReason: "cancelled" });
     }
     this.sessions.clear();
     this.proc?.kill();

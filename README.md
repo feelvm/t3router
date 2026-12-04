@@ -26,7 +26,8 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
   "DeepSeek V4.1 Flash (free)"); the raw ids stay as option values for routing.
 - **Per-model overrides**: an exact rule beats the family wildcard, so
   `{ "match": "glm-5.4", "backend": "opencode", "model": "opencode-go/glm-5.4" }` keeps
-  `glm-5.4` on OpenCode Go while other `glm*` ids go to ZCode.
+  `glm-5.4` on OpenCode Go while other `glm*` ids go to ZCode. The example config does the
+  same for `glm-5.3` (`opencode-go/glm-5.3`).
 - **ZCode builtin config mirror**: some ZCode installs keep `zcode-builtin.json` at
   `<app>/resources/config/provider/` while headless CLI runs look next to the CLI binary. The
   router mirrors the app's own copy to `<cliDir>/provider/` before spawning (additive,
@@ -83,6 +84,10 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
 - **Diagnostics**: the router always logs to `~/.model-router/router.log` (truncated at 2MB).
   When a turn fails in T3 Code, check this file first — `--verbose` additionally mirrors the log
   to stderr.
+- **Failed turns are errors**: provider failures (quota/usage exhausted, auth, budget) reject the
+  ACP prompt with the provider's own message, so T3 Code shows a failed turn instead of a clean
+  `end_turn`. ZCode turns with an error `resultType`, a closed/faulted session, or no events for
+  10 minutes (configurable via `backends.zcode.turnIdleTimeoutMs`) are reported the same way.
 - **Catalog cache**: backends' model catalogs are cached at `~/.model-router/catalog-cache.json`
   (6h TTL, stale-while-revalidate) so every T3 Code probe/respawn answers `session/new` in
   milliseconds. Delete the file to force a rebuild.

@@ -12,6 +12,7 @@
     }
   },
   "rules": [
+    { "match": "glm-5.3", "backend": "opencode", "model": "opencode-go/glm-5.3" },
     { "match": "glm-5.4", "backend": "opencode", "model": "opencode-go/glm-5.4" },
     { "match": "glm*", "backend": "zcode" },
     { "match": "deepseek*", "backend": "opencode" }

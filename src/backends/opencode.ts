@@ -198,6 +198,10 @@ export class OpencodeBackend implements Backend {
         30 * 60_000,
       )) as { stopReason?: string };
       return { stopReason: result?.stopReason ?? "end_turn" };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.log(`[opencode] prompt failed: ${message}`);
+      throw err instanceof BackendError ? err : new BackendError(message, "opencode_prompt_failed");
     } finally {
       this.handlers.delete(sessionId);
     }

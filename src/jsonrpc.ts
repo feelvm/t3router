@@ -37,6 +37,55 @@ export type IncomingHandler = {
   onNotification: (notification: JsonRpcNotification) => void;
 };
 
+/** A JSON-RPC error from the peer, with the human message unwrapped. */
+export class RpcError extends Error {
+  constructor(
+    message: string,
+    readonly code?: number,
+    readonly data?: unknown,
+  ) {
+    super(message);
+    this.name = "RpcError";
+  }
+}
+
+/**
+ * Error envelopes arrive nested: ACP agents often carry another JSON-RPC
+ * error as a string in `message`, and providers put the real text in
+ * `message`, `error.message`, or `errorMessage`. Unwrap to a printable line
+ * so the client shows "You are out of usage" rather than `{"code":...}`.
+ */
+function errorText(value: unknown, depth = 0): string | undefined {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+      try {
+        return errorText(JSON.parse(trimmed) as unknown, depth + 1);
+      } catch {
+        // Not JSON after all; use the raw text.
+      }
+    }
+    return trimmed || undefined;
+  }
+  if (value && typeof value === "object" && depth < 4) {
+    const obj = value as Record<string, unknown>;
+    const nested = errorText(obj.message ?? obj.errorMessage, depth + 1);
+    if (nested) return nested;
+    if (obj.error !== undefined) return errorText(obj.error, depth + 1);
+  }
+  return undefined;
+}
+
+export function rpcErrorMessage(error: unknown): string {
+  const text = errorText(error);
+  if (text) return text;
+  try {
+    return JSON.stringify(error);
+  } catch {
+    return String(error);
+  }
+}
+
 const ERROR_CODES = {
   parse: -32700,
   invalidRequest: -32600,
@@ -153,8 +202,10 @@ export class NdjsonRpc {
       }
       clearTimeout(p.timer);
       this.pending.delete(msg.id as string | number);
-      if (msg.error) p.reject(new Error(JSON.stringify(msg.error)));
-      else p.resolve(msg.result);
+      if (msg.error) {
+        const error = msg.error as { code?: number; message?: string; data?: unknown };
+        p.reject(new RpcError(rpcErrorMessage(error), error.code, error.data));
+      } else p.resolve(msg.result);
       return;
     }
     this.log?.(`[jsonrpc] dropping unrecognized message: ${line.slice(0, 200)}`);

@@ -13,6 +13,9 @@ describe("prettyModelName", () => {
     expect(prettyModelName("opencode", "OpenCode Go / GLM-5.4", "opencode-go/glm-5.4")).toBe(
       "GLM-5.4",
     );
+    expect(prettyModelName("opencode", "OpenCode Go / GLM-5.3", "opencode-go/glm-5.3")).toBe(
+      "GLM-5.3",
+    );
     expect(prettyModelName("opencode", "OpenCode Go / GLM-5.3-Flash", "opencode-go/glm-5.3-flash")).toBe(
       "GLM-5.3 Flash",
     );

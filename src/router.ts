@@ -521,6 +521,13 @@ export class ModelRouter {
         { reasoningLevel: session.thoughtLevel },
       );
       return { stopReason: turn.stopReason };
+    } catch (err) {
+      this.log(
+        `[router] session ${session.id} ${backend.name} turn failed: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      throw err;
     } finally {
       this.activeTurns.delete(session.id);
     }

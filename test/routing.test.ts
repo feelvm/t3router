@@ -27,6 +27,12 @@ const catalogs: RoutingBackendCatalog[] = [
         backendModel: "opencode-go/glm-5.4",
       },
       {
+        id: "opencode go / glm-5.3",
+        name: "GLM-5.3",
+        backend: "opencode",
+        backendModel: "opencode-go/glm-5.3",
+      },
+      {
         id: "glm-5.3-flash-free",
         name: "GLM 5.3 Flash (free)",
         backend: "opencode",
@@ -71,6 +77,27 @@ describe("resolveModelRouting", () => {
       backend: "opencode",
       backendModel: "opencode-go/glm-5.4",
       matchedBy: "rule-suffix",
+    });
+  });
+
+  it("exact GLM-5.3 rule keeps it on opencode-go ahead of the glm* wildcard", () => {
+    const s: RoutingSettings = {
+      enabled: true,
+      rules: [
+        { match: "glm-5.3", backend: "opencode", model: "opencode-go/glm-5.3" },
+        { match: "glm*", backend: "zcode" },
+      ],
+      harnessPriority: ["zcode", "opencode"],
+    };
+    expect(resolveModelRouting("opencode go / glm-5.3", s, catalogs)).toMatchObject({
+      backend: "opencode",
+      backendModel: "opencode-go/glm-5.3",
+      matchedBy: "rule-suffix",
+    });
+    expect(resolveModelRouting("glm-5.3", s, catalogs)).toMatchObject({
+      backend: "opencode",
+      backendModel: "opencode-go/glm-5.3",
+      matchedBy: "rule-exact",
     });
   });
 

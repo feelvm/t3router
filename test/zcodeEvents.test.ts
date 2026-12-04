@@ -1,8 +1,49 @@
 import { describe, expect, it } from "vitest";
 
-import { mapToolUpdate } from "../src/backends/zcode.ts";
+import { interpretTurnCompleted, mapToolUpdate } from "../src/backends/zcode.ts";
 import type { ZcodeBackendConfig } from "../src/config.ts";
 import { ZcodeBackend } from "../src/backends/zcode.ts";
+
+describe("interpretTurnCompleted", () => {
+  it("treats success (and an absent resultType) as end_turn", () => {
+    expect(interpretTurnCompleted({ resultType: "success" })).toEqual({
+      type: "stop",
+      stopReason: "end_turn",
+    });
+    expect(interpretTurnCompleted({ response: "hi" })).toEqual({ type: "stop", stopReason: "end_turn" });
+  });
+
+  it("maps cancelled and max-turn results to stop reasons", () => {
+    expect(interpretTurnCompleted({ resultType: "cancelled" })).toEqual({
+      type: "stop",
+      stopReason: "cancelled",
+    });
+    expect(interpretTurnCompleted({ resultType: "error_max_turns" })).toEqual({
+      type: "stop",
+      stopReason: "max_turn_requests",
+    });
+  });
+
+  it("turns budget/execution/tool-call errors into failures, not end_turn", () => {
+    const budget = interpretTurnCompleted({
+      resultType: "error_max_budget",
+      response: "You are out of usage",
+    });
+    expect(budget).toEqual({
+      type: "error",
+      code: "zcode_error_max_budget",
+      message: "You are out of usage",
+    });
+    expect(interpretTurnCompleted({ resultType: "error_during_execution" })).toMatchObject({
+      type: "error",
+      code: "zcode_error_during_execution",
+    });
+    expect(interpretTurnCompleted({ resultType: "error_max_tool_calls" })).toMatchObject({
+      type: "error",
+      code: "zcode_error_max_tool_calls",
+    });
+  });
+});
 
 describe("mapToolUpdate", () => {
   it("maps scheduled to pending", () => {
@@ -92,5 +133,67 @@ describe("ZcodeBackend.handleNotification", () => {
       payload: { errorMessage: "no permission" },
     });
     await expect(turn).rejects.toThrow("no permission");
+  });
+
+  it("turn.completed with an error resultType rejects instead of ending the turn", async () => {
+    const backend = makeBackend();
+    const anyBackend = backend as unknown as {
+      handleNotification: (method: string, params: unknown) => void;
+      sessions: Map<string, { sessionId: string; modelRef: string; pendingTurn?: { resolve: (t: unknown) => void; reject: (e: unknown) => void; onEvent: (u: unknown) => void } }>;
+    };
+    const turn = new Promise((resolve, reject) => {
+      anyBackend.sessions.set("sess_budget", {
+        sessionId: "sess_budget",
+        modelRef: "opencode-go-chat/glm-5.3-flash",
+        pendingTurn: { resolve, reject, onEvent: () => {} },
+      });
+    });
+    anyBackend.handleNotification("session/event", {
+      sessionId: "sess_budget",
+      type: "turn.completed",
+      payload: { resultType: "error_max_budget", response: "You are out of usage" },
+    });
+    await expect(turn).rejects.toThrow("You are out of usage");
+  });
+
+  it("session.closed rejects an active turn", async () => {
+    const backend = makeBackend();
+    const anyBackend = backend as unknown as {
+      handleNotification: (method: string, params: unknown) => void;
+      sessions: Map<string, { sessionId: string; modelRef: string; pendingTurn?: { resolve: (t: unknown) => void; reject: (e: unknown) => void; onEvent: (u: unknown) => void } }>;
+    };
+    const turn = new Promise((resolve, reject) => {
+      anyBackend.sessions.set("sess_closed", {
+        sessionId: "sess_closed",
+        modelRef: "zai-api/GLM-5.3",
+        pendingTurn: { resolve, reject, onEvent: () => {} },
+      });
+    });
+    anyBackend.handleNotification("session/event", {
+      sessionId: "sess_closed",
+      type: "session.closed",
+      payload: {},
+    });
+    await expect(turn).rejects.toThrow("closed before the turn finished");
+  });
+
+  it("a faulted session lifecycle rejects an active turn", async () => {    const backend = makeBackend();
+    const anyBackend = backend as unknown as {
+      handleNotification: (method: string, params: unknown) => void;
+      sessions: Map<string, { sessionId: string; modelRef: string; pendingTurn?: { resolve: (t: unknown) => void; reject: (e: unknown) => void; onEvent: (u: unknown) => void } }>;
+    };
+    const turn = new Promise((resolve, reject) => {
+      anyBackend.sessions.set("sess_closed", {
+        sessionId: "sess_closed",
+        modelRef: "zai-api/GLM-5.3",
+        pendingTurn: { resolve, reject, onEvent: () => {} },
+      });
+    });
+    anyBackend.handleNotification("session/event", {
+      sessionId: "sess_closed",
+      type: "session/lifecycle/changed",
+      payload: { state: "faulted", lastError: { message: "runtime crashed" } },
+    });
+    await expect(turn).rejects.toThrow("runtime crashed");
   });
 });

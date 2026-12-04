@@ -13,6 +13,11 @@ export interface ZcodeBackendConfig {
   reasoningLevel?: string;
   /** Only advertise models from these provider refs (e.g. ["zai-api"]). */
   providers?: string[];
+  /**
+   * Fail a turn that receives no app-server events for this long (default 10
+   * minutes) instead of waiting forever when a provider stalls or vanishes.
+   */
+  turnIdleTimeoutMs?: number;
 }
 
 export interface OpencodeBackendConfig {
