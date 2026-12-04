@@ -15,6 +15,7 @@
 
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { NdjsonRpc } from "./jsonrpc.ts";
 import type {
   AcpConfigOption,
@@ -29,6 +30,20 @@ import { ZcodeBackend } from "./backends/zcode.ts";
 import { OpencodeBackend } from "./backends/opencode.ts";
 import { isCacheFresh, loadCatalogCache, saveCatalogCache } from "./catalogCache.ts";
 import { prettyModelName } from "./modelNames.ts";
+import {
+  loadPersistedSession,
+  prunePersistedSessions,
+  savePersistedSession,
+} from "./sessionStore.ts";
+
+interface BackendSessionRef {
+  /** Native backend session id. */
+  sessionId: string;
+  /** Model the backend session was created/last switched to. */
+  backendModel: string;
+  /** Restored from disk; the native session must be reattached before use. */
+  needsResume?: boolean;
+}
 
 interface RouterSession {
   id: string;
@@ -37,8 +52,8 @@ interface RouterSession {
   modelId: string;
   /** Reasoning effort for zcode-routed models (from the thought_level option). */
   thoughtLevel?: string;
-  /** backend name → backend session id (created lazily per backend). */
-  backendSessions: Map<string, string>;
+  /** backend name → backend session (created lazily per backend). */
+  backendSessions: Map<string, BackendSessionRef>;
   /** In-flight backend session creations, to avoid duplicate creates. */
   pendingBackendSessions: Map<string, Promise<string>>;
 }
@@ -49,7 +64,6 @@ export class ModelRouter {
   private readonly sessions = new Map<string, RouterSession>();
   private catalog: RoutingBackendCatalog[] = [];
   private catalogPromise: Promise<RoutingBackendCatalog[]> | null = null;
-  private nextSessionId = 1;
   /** router session id → backend with an active turn (for cancel). */
   private activeTurns = new Map<string, { backend: string; backendSessionId: string }>();
   private readonly routingSettings: RoutingSettings;
@@ -66,6 +80,7 @@ export class ModelRouter {
       harnessPriority: this.config.harnessPriority ?? [],
     };
     this.setupBackends();
+    prunePersistedSessions();
     // Warm backends early so the first session/new is fast.
     void this.buildCatalog().catch((err) => this.log(`[router] catalog warmup failed: ${String(err)}`));
   }
@@ -98,7 +113,7 @@ export class ModelRouter {
     let routerSessionId = backendSessionId;
     if (typeof backendSessionId === "string") {
       const session = [...this.sessions.values()].find((s) =>
-        [...s.backendSessions.values()].includes(backendSessionId),
+        [...s.backendSessions.values()].some((ref) => ref.sessionId === backendSessionId),
       );
       if (session) routerSessionId = session.id;
     }
@@ -383,16 +398,80 @@ export class ModelRouter {
     throw new Error(`no backend offers model "${session.modelId}"`);
   }
 
-  private ensureBackendSession(session: RouterSession, backendName: string, backendModel: string): Promise<string> {
+  /** Mirror in-memory session state to disk so a respawned router can resume it. */
+  private persistSession(session: RouterSession): void {
+    try {
+      savePersistedSession({
+        id: session.id,
+        cwd: session.cwd,
+        modelId: session.modelId,
+        ...(session.thoughtLevel === undefined ? {} : { thoughtLevel: session.thoughtLevel }),
+        backendSessions: Object.fromEntries(
+          [...session.backendSessions].map(([backend, ref]) => [
+            backend,
+            { sessionId: ref.sessionId, backendModel: ref.backendModel },
+          ]),
+        ),
+        updatedAtMs: Date.now(),
+      });
+    } catch (err) {
+      this.log(`[router] session ${session.id} persist failed: ${String(err)}`);
+    }
+  }
+
+  private async ensureBackendSession(session: RouterSession, backendName: string, backendModel: string): Promise<string> {
+    const backend = this.backends.get(backendName)!;
     const existing = session.backendSessions.get(backendName);
-    if (typeof existing === "string") return Promise.resolve(existing);
+    if (existing) {
+      let reusable: BackendSessionRef | undefined = existing;
+      if (existing.needsResume) {
+        try {
+          if (!backend.resumeSession) throw new Error(`${backendName} backend does not support resume`);
+          await backend.resumeSession({
+            sessionId: existing.sessionId,
+            cwd: session.cwd,
+            backendModel,
+          });
+          existing.needsResume = false;
+          this.log(`[router] session ${session.id} resumed ${backendName} session ${existing.sessionId}`);
+        } catch (err) {
+          this.log(
+            `[router] session ${session.id} could not resume ${backendName} session ${existing.sessionId}, creating a fresh one: ${String(err)}`,
+          );
+          session.backendSessions.delete(backendName);
+          this.persistSession(session);
+          reusable = undefined;
+        }
+      }
+      if (reusable) {
+        if (reusable.backendModel !== backendModel) {
+          try {
+            if (backend.setModel) {
+              await backend.setModel(reusable.sessionId, backendModel);
+            } else {
+              throw new Error(`${backendName} backend cannot switch models in place`);
+            }
+            reusable.backendModel = backendModel;
+            this.persistSession(session);
+          } catch (err) {
+            this.log(
+              `[router] session ${session.id} could not switch ${backendName} session ${reusable.sessionId} to ${backendModel}, creating a fresh one: ${String(err)}`,
+            );
+            session.backendSessions.delete(backendName);
+            this.persistSession(session);
+            reusable = undefined;
+          }
+        }
+      }
+      if (reusable) return reusable.sessionId;
+    }
     const pending = session.pendingBackendSessions.get(backendName);
     if (pending) return pending;
-    const backend = this.backends.get(backendName)!;
     const promise = backend.createSession({ cwd: session.cwd, backendModel }).then(
       (id) => {
         session.pendingBackendSessions.delete(backendName);
-        session.backendSessions.set(backendName, id);
+        session.backendSessions.set(backendName, { sessionId: id, backendModel });
+        this.persistSession(session);
         return id;
       },
       (err) => {
@@ -436,11 +515,19 @@ export class ModelRouter {
     // T3 Code's client detects ACP v2 by the presence of `info` in the
     // initialize response ("info" in response). Without it the whole session
     // is treated as v1, config-option normalization is skipped, and the
-    // runtime crashes reading our model option. Do not advertise
-    // `capabilities.session` — the router supports neither load nor resume.
+    // runtime crashes reading our model option. Advertise `session/resume`:
+    // T3 releases idle provider sessions and later reopens the thread by
+    // resuming it; without this capability the second prompt in a thread fails
+    // with "ACP agent does not advertise session/load or session/resume".
     return {
       protocolVersion: 2,
       info: { name: "model-router", version: "0.1.0" },
+      agentCapabilities: {
+        loadSession: false,
+        promptCapabilities: { image: false, audio: false, embeddedContext: false },
+        mcpCapabilities: { http: false, sse: false, acp: false },
+        sessionCapabilities: { resume: {} },
+      },
       authMethods: [],
     };
   }
@@ -465,7 +552,7 @@ export class ModelRouter {
       defaultModelId && (models.length === 0 || models.some((m) => m.id === defaultModelId))
         ? defaultModelId
         : (models[0]?.id ?? defaultModelId ?? "default");
-    const id = `r-${this.nextSessionId++}`;
+    const id = `r-${randomUUID()}`;
     const session: RouterSession = {
       id,
       cwd,
@@ -474,9 +561,61 @@ export class ModelRouter {
       pendingBackendSessions: new Map(),
     };
     this.sessions.set(id, session);
+    this.persistSession(session);
     const configOptions = await this.sessionConfigOptions(session);
     this.log(`[router] session ${id} created (cwd ${cwd}), model ${session.modelId} (${models.length} advertised)`);
     return { sessionId: id, configOptions };
+  }
+
+  /**
+   * Reattach the session T3 Code is resuming after releasing/killing the
+   * router process. Backend native session ids come from disk and are lazily
+   * reattached on the next prompt (so an unreachable backend does not block the
+   * resume response). Unknown ids still produce a usable, empty session.
+   */
+  async handleSessionResume(params: { sessionId?: string; cwd?: string }): Promise<{ configOptions: AcpConfigOption[] }> {
+    const id = typeof params.sessionId === "string" ? params.sessionId : "";
+    if (!id) throw new Error("session/resume requires a sessionId");
+
+    let session = this.sessions.get(id);
+    if (session) {
+      this.log(`[router] session ${id} resumed (in process)`);
+      return { configOptions: await this.sessionConfigOptions(session) };
+    }
+
+    const persisted = loadPersistedSession(id);
+    const cwd = params.cwd ?? persisted?.cwd ?? process.cwd();
+    const models = await this.sessionCatalog();
+    const defaultModelId = this.config.defaultModel?.toLowerCase();
+    const fallbackModel =
+      defaultModelId && (models.length === 0 || models.some((m) => m.id === defaultModelId))
+        ? defaultModelId
+        : (models[0]?.id ?? defaultModelId ?? "default");
+    const backendSessions = new Map<string, BackendSessionRef>();
+    for (const [backend, ref] of Object.entries(persisted?.backendSessions ?? {})) {
+      if (!ref || typeof ref.sessionId !== "string") continue;
+      backendSessions.set(backend, {
+        sessionId: ref.sessionId,
+        backendModel: typeof ref.backendModel === "string" ? ref.backendModel : "",
+        needsResume: true,
+      });
+    }
+    session = {
+      id,
+      cwd,
+      modelId: persisted?.modelId ?? fallbackModel,
+      thoughtLevel: persisted?.thoughtLevel,
+      backendSessions,
+      pendingBackendSessions: new Map(),
+    };
+    this.sessions.set(id, session);
+    this.persistSession(session);
+    this.log(
+      `[router] session ${id} resumed (persisted ${persisted ? "yes" : "no"}, cwd ${cwd}, backends ${[
+        ...backendSessions.keys(),
+      ].join(",") || "none"})`,
+    );
+    return { configOptions: await this.sessionConfigOptions(session) };
   }
 
   async handleSetConfigOption(params: { sessionId?: string; configId?: string; value?: unknown }): Promise<{ configOptions: AcpConfigOption[] }> {
@@ -492,6 +631,7 @@ export class ModelRouter {
         throw new Error(`unknown reasoning level "${next}" for ${session.modelId}`);
       }
       session.thoughtLevel = next;
+      this.persistSession(session);
       this.log(`[router] session ${session.id} thought level → ${next}`);
       const configOptions = await this.sessionConfigOptions(session);
       this.emitUpdate(session.id, { sessionUpdate: "config_option_update", configOptions });
@@ -506,6 +646,7 @@ export class ModelRouter {
     session.modelId = next;
     // A model switch resets the reasoning level to the new model's default.
     session.thoughtLevel = undefined;
+    this.persistSession(session);
     const configOptions = await this.sessionConfigOptions(session);
     if (models.length > 0) {
       this.emitUpdate(session.id, { sessionUpdate: "config_option_update", configOptions });

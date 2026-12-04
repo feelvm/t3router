@@ -169,22 +169,58 @@ export class OpencodeBackend implements Backend {
     };
     if (!result?.sessionId) throw new BackendError("opencode session/new returned no sessionId");
     const sessionId = result.sessionId;
-    // Select the model if it differs from the child's default.
+    await this.applyModel(sessionId, opts.backendModel);
+    return sessionId;
+  }
+
+  /**
+   * Reattach a persisted opencode session. `session/resume` restores the
+   * conversation without replaying it to the parent; older children fall back
+   * to `session/load` (its replay updates are dropped because no turn handler
+   * is registered during resume).
+   */
+  async resumeSession(opts: { sessionId: string; cwd: string; backendModel: string }): Promise<void> {
+    await this.initChild();
+    const payload = { sessionId: opts.sessionId, cwd: opts.cwd, mcpServers: [] };
+    try {
+      await this.rpc!.request("session/resume", payload, 60_000);
+    } catch (resumeErr) {
+      try {
+        await this.rpc!.request("session/load", payload, 60_000);
+      } catch (loadErr) {
+        throw new BackendError(
+          `opencode could not resume session ${opts.sessionId}: ${
+            loadErr instanceof Error ? loadErr.message : String(loadErr)
+          }`,
+          "opencode_resume_failed",
+        );
+      }
+      this.log(`[opencode] session/resume unsupported; used session/load (${String(resumeErr)})`);
+    }
+    await this.applyModel(opts.sessionId, opts.backendModel);
+  }
+
+  async setModel(sessionId: string, backendModel: string): Promise<void> {
+    await this.applyModel(sessionId, backendModel);
+  }
+
+  /** Select the model if it differs from the child's default. */
+  private async applyModel(sessionId: string, backendModel: string): Promise<void> {
     try {
       await this.rpc!.request("session/set_config_option", {
         sessionId,
         configId: "model",
-        value: opts.backendModel,
+        value: backendModel,
       });
+      return;
     } catch {
       // Child may only expose models via v1 session/set_model — try that too.
-      try {
-        await this.rpc!.request("session/set_model", { sessionId, modelId: opts.backendModel });
-      } catch {
-        this.log(`[opencode] could not select model ${opts.backendModel}; child default stays active`);
-      }
     }
-    return sessionId;
+    try {
+      await this.rpc!.request("session/set_model", { sessionId, modelId: backendModel });
+    } catch {
+      this.log(`[opencode] could not select model ${backendModel}; child default stays active`);
+    }
   }
 
   async prompt(sessionId: string, text: string, onEvent: BackendEventHandler): Promise<BackendTurn> {

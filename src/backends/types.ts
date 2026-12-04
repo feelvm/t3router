@@ -19,6 +19,11 @@ export interface BackendCreateSession {
   backendModel: string;
 }
 
+export interface BackendResumeSession extends BackendCreateSession {
+  /** Native backend session id to reattach (persisted by the router). */
+  sessionId: string;
+}
+
 export interface BackendTurn {
   /** Resolve when the turn reaches a terminal state. */
   stopReason:
@@ -44,6 +49,14 @@ export interface Backend {
   listModels(): Promise<BackendModel[]>;
   /** Create a backend session bound to a model. Returns the backend session id. */
   createSession(opts: BackendCreateSession): Promise<string>;
+  /**
+   * Reattach a persisted backend session without replaying its history (ACP
+   * `session/resume`). Optional: backends without persistence fall back to a
+   * fresh session.
+   */
+  resumeSession?(opts: BackendResumeSession): Promise<void>;
+  /** Switch the model of an existing backend session, if the harness allows it. */
+  setModel?(sessionId: string, backendModel: string): Promise<void>;
   /**
    * Run one prompt turn. Emits ACP session updates via onEvent; resolves with
    * the terminal stop reason. Rejects on hard failures (connection lost etc.).

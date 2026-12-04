@@ -30,8 +30,10 @@ export function createAgentHandler(rpc: NdjsonRpc, router: ModelRouter) {
           return {};
         case "session/prompt":
           return router.handleSessionPrompt(params as { sessionId?: string; prompt?: never[] });
+        case "session/resume":
+          return router.handleSessionResume(params as { sessionId?: string; cwd?: string });
         case "session/load":
-          throw Object.assign(new Error("session/load is not supported by model-router"), {
+          throw Object.assign(new Error("session/load is not supported by model-router; use session/resume"), {
             code: -32601,
           });
         case "authenticate":

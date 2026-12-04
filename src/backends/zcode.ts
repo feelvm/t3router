@@ -393,22 +393,57 @@ export class ZcodeBackend implements Backend {
     this.sessions.set(sessionId, { sessionId, modelRef: opts.backendModel, reasoningLevel });
 
     // Keep the catalog fresh if the probe never ran (createSession before listModels).
-    const available = result?.settings?.model?.available;
-    if (available?.length && !this.catalog) {
-      const filtered = this.config.providers?.length
-        ? available.filter((e) => this.config.providers!.includes(e.ref.providerId))
-        : available;
-      this.catalog = filtered.map((e) => ({
-        routerId: e.label.toLowerCase(),
-        name: e.label,
-        backendModel: `${e.ref.providerId}/${e.ref.modelId}`,
-        contextWindow: e.contextWindow,
-        maxOutputTokens: e.maxOutputTokens,
-        reasoningLevels: e.reasoning?.levels?.map((l) => l.value),
-        defaultReasoningLevel: e.reasoning?.defaultLevel,
-      }));
-    }
+    this.absorbCatalog(result?.settings?.model?.available);
     return sessionId;
+  }
+
+  /**
+   * Reattach a persisted zcode session. The app-server restores the session
+   * (including its message history) from its own session store, so subsequent
+   * prompts continue the same conversation.
+   */
+  async resumeSession(opts: { sessionId: string; cwd: string; backendModel: string }): Promise<void> {
+    await this.ensureStarted();
+    const result = (await this.rpc!.request("session/resume", { sessionId: opts.sessionId })) as {
+      settings?: { model?: { available?: ZcodeCatalogEntry[] } };
+      projection?: { contextWindow?: number };
+    };
+    const reasoningLevel = this.config.reasoningLevel ?? "max";
+    this.sessions.set(opts.sessionId, {
+      sessionId: opts.sessionId,
+      // `session/send` pins the model per turn; use the model the router
+      // selected (T3 may have changed it while the session was released).
+      modelRef: opts.backendModel,
+      reasoningLevel,
+      contextWindow: result?.projection?.contextWindow,
+    });
+    this.absorbCatalog(result?.settings?.model?.available);
+  }
+
+  /**
+   * zcode's `session/send` carries the model and reasoning level on every turn,
+   * so a model switch only has to update the router-side session state.
+   */
+  async setModel(sessionId: string, backendModel: string): Promise<void> {
+    const state = this.sessions.get(sessionId);
+    if (!state) throw new BackendError(`unknown zcode session: ${sessionId}`);
+    state.modelRef = backendModel;
+  }
+
+  private absorbCatalog(available: ZcodeCatalogEntry[] | undefined): void {
+    if (!available?.length || this.catalog) return;
+    const filtered = this.config.providers?.length
+      ? available.filter((e) => this.config.providers!.includes(e.ref.providerId))
+      : available;
+    this.catalog = filtered.map((e) => ({
+      routerId: e.label.toLowerCase(),
+      name: e.label,
+      backendModel: `${e.ref.providerId}/${e.ref.modelId}`,
+      contextWindow: e.contextWindow,
+      maxOutputTokens: e.maxOutputTokens,
+      reasoningLevels: e.reasoning?.levels?.map((l) => l.value),
+      defaultReasoningLevel: e.reasoning?.defaultLevel,
+    }));
   }
 
   async prompt(

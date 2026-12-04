@@ -85,6 +85,15 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
   sends a `state_update` with `state: "idle"` for the session; the prompt response's `stopReason`
   alone does not settle the turn. The router emits that idle update (carrying the backend's stop
   reason) immediately before answering the prompt, so a finished output also finishes the thread.
+- **Sessions resume across router restarts**: T3 Code releases idle provider sessions and kills the
+  router process, then reopens the thread with `session/resume`. The router advertises that
+  capability (`agentCapabilities.sessionCapabilities.resume`) and persists each session's backend
+  native ids at `~/.model-router/sessions/` (a small JSON per session, pruned after two weeks). On
+  resume the next prompt reattaches the backend conversation (`session/resume` for both OpenCode and
+  ZCode) instead of starting over. If a backend cannot resume (session expired, worktree moved,
+  backend removed), the router logs it and starts a fresh backend session for that thread.
+- **Model switches in place**: when a thread switches between models served by the same backend, the
+  existing backend session is kept and its model is updated rather than recreated.
 - **Diagnostics**: the router always logs to `~/.model-router/router.log` (truncated at 2MB).
   When a turn fails in T3 Code, check this file first — `--verbose` additionally mirrors the log
   to stderr.
@@ -105,8 +114,8 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
 - opencode backend: a persistent child `opencode acp` process; models are discovered from a probe
   session; fs/terminal/permission requests are relayed to T3 Code.
 - Prompts are flattened to text in v1 (image/resource blocks are noted, not forwarded).
-- `session/load` is not supported (`loadSession: false`) — T3 Code sessions can't resume across
-  router restarts; new prompts create fresh backend sessions.
+- `session/load` is not supported (`loadSession: false`); T3 Code resumes released sessions with
+  `session/resume` instead, which the router implements without replaying history.
 - zcode sessions use the configured permission `mode` (default `yolo`) since headless permission
   prompts aren't answered in v1.
 

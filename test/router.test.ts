@@ -73,6 +73,13 @@ describe("ModelRouter turn completion", () => {
     return new ModelRouter(fakeRpc(), configPath, () => {});
   }
 
+  it("advertises session/resume so released provider sessions can reopen", async () => {
+    router = makeRouter();
+    const init = await router.handleInitialize();
+    expect(init.agentCapabilities?.loadSession).toBe(false);
+    expect(init.agentCapabilities?.sessionCapabilities?.resume).toEqual({});
+  });
+
   it("emits an idle state_update so ACP v2 clients can settle the prompt", async () => {
     router = makeRouter();
     (router as unknown as { backends: Map<string, Backend> }).backends.set("fake", fakeBackend("end_turn"));
@@ -108,5 +115,54 @@ describe("ModelRouter turn completion", () => {
     expect(notifications.at(-1)?.params).toMatchObject({
       update: { sessionUpdate: "state_update", state: "idle", stopReason: "cancelled" },
     });
+  });
+
+  it("resumes a persisted backend session after the router restarts", async () => {
+    const calls: string[] = [];
+    router = makeRouter();
+    const firstBackend = fakeBackend("end_turn");
+    firstBackend.createSession = async () => {
+      calls.push("create");
+      return "native-1";
+    };
+    (router as unknown as { backends: Map<string, Backend> }).backends.set("fake", firstBackend);
+    const { sessionId } = await router.handleSessionNew({ cwd: home });
+    await router.handleSessionPrompt({ sessionId, prompt: [{ type: "text", text: "hello" }] });
+    await router.dispose();
+
+    // Simulate T3 Code releasing the idle provider session and spawning a new
+    // router process for the same thread.
+    router = makeRouter();
+    const secondBackend = fakeBackend("end_turn");
+    secondBackend.createSession = async () => {
+      calls.push("create-again");
+      return "native-2";
+    };
+    secondBackend.resumeSession = async (opts) => {
+      calls.push(`resume:${opts.sessionId}:${opts.backendModel}`);
+    };
+    (router as unknown as { backends: Map<string, Backend> }).backends.set("fake", secondBackend);
+
+    const resumed = await router.handleSessionResume({ sessionId, cwd: home });
+    expect(resumed.configOptions[0]?.currentValue).toBe("test-model");
+
+    await router.handleSessionPrompt({ sessionId, prompt: [{ type: "text", text: "again" }] });
+
+    expect(calls).toContain("resume:native-1:fake/model");
+    expect(calls).not.toContain("create-again");
+  });
+
+  it("creates a usable session when resuming an unknown session id", async () => {
+    router = makeRouter();
+    (router as unknown as { backends: Map<string, Backend> }).backends.set("fake", fakeBackend("end_turn"));
+
+    const resumed = await router.handleSessionResume({ sessionId: "r-unknown", cwd: home });
+    expect(resumed.configOptions[0]?.currentValue).toBe("test-model");
+
+    const result = await router.handleSessionPrompt({
+      sessionId: "r-unknown",
+      prompt: [{ type: "text", text: "hello" }],
+    });
+    expect(result).toEqual({ stopReason: "end_turn" });
   });
 });
