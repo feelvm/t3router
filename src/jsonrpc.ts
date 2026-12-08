@@ -101,7 +101,7 @@ export class NdjsonRpc {
   private nextId = 1;
   private readonly pending = new Map<
     string | number,
-    { resolve: (value: unknown) => void; reject: (err: Error) => void; timer: NodeJS.Timeout }
+    { resolve: (value: unknown) => void; reject: (err: Error) => void; timer?: NodeJS.Timeout }
   >();
   private closed = false;
   /** Applied to outgoing notification/request payloads (e.g. session id rewrites). */
@@ -233,14 +233,16 @@ export class NdjsonRpc {
     this.sendRaw(body);
   }
 
-  /** Emit a request and await the peer's response. */
-  request<T = unknown>(method: string, params?: unknown, timeoutMs = 120_000): Promise<T> {
+  /** Emit a request and await the peer's response. Pass null to wait without a deadline. */
+  request<T = unknown>(method: string, params?: unknown, timeoutMs: number | null = 120_000): Promise<T> {
+    if (this.closed) return Promise.reject(new Error("Connection is closed"));
+
     const id = this.nextId++;
     const body: Record<string, unknown> =
       this.flavor === "jsonrpc2" ? { jsonrpc: "2.0", id, method, params } : { id, method, params };
     if (params !== undefined) body.params = this.rewrite(params);
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const timer = timeoutMs === null ? undefined : setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`Request ${method} timed out after ${timeoutMs}ms`));
       }, timeoutMs);

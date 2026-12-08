@@ -231,7 +231,8 @@ export class OpencodeBackend implements Backend {
       const result = (await this.rpc!.request(
         "session/prompt",
         { sessionId, prompt: [{ type: "text", text }] as Array<{ type: string; text: string }> },
-        30 * 60_000,
+        // A tool can keep working for an arbitrary time before the prompt replies.
+        null,
       )) as { stopReason?: string };
       return { stopReason: result?.stopReason ?? "end_turn" };
     } catch (err) {

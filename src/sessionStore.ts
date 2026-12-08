@@ -38,15 +38,20 @@ function sessionPath(id: string): string {
   return join(sessionsDir(), `${encodeURIComponent(id)}.json`);
 }
 
-export function loadPersistedSession(id: string): PersistedRouterSession | null {
+function readSession(path: string): PersistedRouterSession | null {
   try {
-    const raw = JSON.parse(readFileSync(sessionPath(id), "utf8")) as PersistedRouterSession;
-    if (!raw || raw.id !== id || typeof raw.cwd !== "string" || typeof raw.modelId !== "string") return null;
+    const raw = JSON.parse(readFileSync(path, "utf8")) as PersistedRouterSession;
+    if (!raw || typeof raw.id !== "string" || typeof raw.cwd !== "string" || typeof raw.modelId !== "string") return null;
+    if (path !== sessionPath(raw.id)) return null;
     if (!raw.backendSessions || typeof raw.backendSessions !== "object") raw.backendSessions = {};
     return raw;
   } catch {
     return null;
   }
+}
+
+export function loadPersistedSession(id: string): PersistedRouterSession | null {
+  return readSession(sessionPath(id));
 }
 
 export function savePersistedSession(session: PersistedRouterSession): void {
@@ -57,18 +62,23 @@ export function savePersistedSession(session: PersistedRouterSession): void {
   renameSync(tmp, path);
 }
 
+function sessionFiles(): string[] {
+  const dir = sessionsDir();
+  try {
+    return readdirSync(dir).filter((file) => file.endsWith(".json")).map((file) => join(dir, file));
+  } catch {
+    return [];
+  }
+}
+
+export function listPersistedSessions(): PersistedRouterSession[] {
+  return sessionFiles().map(readSession).filter((session) => session !== null);
+}
+
 /** Drop sessions nobody resumed for a while so probe sessions don't pile up. */
 export function prunePersistedSessions(maxAgeMs = DEFAULT_PRUNE_AGE_MS): void {
-  let files: string[];
-  try {
-    files = readdirSync(sessionsDir());
-  } catch {
-    return;
-  }
   const cutoff = Date.now() - maxAgeMs;
-  for (const file of files) {
-    if (!file.endsWith(".json")) continue;
-    const path = join(sessionsDir(), file);
+  for (const path of sessionFiles()) {
     try {
       if (statSync(path).mtimeMs < cutoff) unlinkSync(path);
     } catch {

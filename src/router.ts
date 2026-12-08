@@ -31,6 +31,7 @@ import { OpencodeBackend } from "./backends/opencode.ts";
 import { isCacheFresh, loadCatalogCache, saveCatalogCache } from "./catalogCache.ts";
 import { prettyModelName } from "./modelNames.ts";
 import {
+  listPersistedSessions,
   loadPersistedSession,
   prunePersistedSessions,
   savePersistedSession,
@@ -54,7 +55,7 @@ interface RouterSession {
   thoughtLevel?: string;
   /** backend name → backend session (created lazily per backend). */
   backendSessions: Map<string, BackendSessionRef>;
-  /** In-flight backend session creations, to avoid duplicate creates. */
+  /** In-flight backend session setup, shared by concurrent requests. */
   pendingBackendSessions: Map<string, Promise<string>>;
 }
 
@@ -420,6 +421,19 @@ export class ModelRouter {
   }
 
   private async ensureBackendSession(session: RouterSession, backendName: string, backendModel: string): Promise<string> {
+    const pending = session.pendingBackendSessions.get(backendName);
+    if (pending) return pending;
+
+    const setup = this.prepareBackendSession(session, backendName, backendModel);
+    session.pendingBackendSessions.set(backendName, setup);
+    try {
+      return await setup;
+    } finally {
+      session.pendingBackendSessions.delete(backendName);
+    }
+  }
+
+  private async prepareBackendSession(session: RouterSession, backendName: string, backendModel: string): Promise<string> {
     const backend = this.backends.get(backendName)!;
     const existing = session.backendSessions.get(backendName);
     if (existing) {
@@ -465,22 +479,10 @@ export class ModelRouter {
       }
       if (reusable) return reusable.sessionId;
     }
-    const pending = session.pendingBackendSessions.get(backendName);
-    if (pending) return pending;
-    const promise = backend.createSession({ cwd: session.cwd, backendModel }).then(
-      (id) => {
-        session.pendingBackendSessions.delete(backendName);
-        session.backendSessions.set(backendName, { sessionId: id, backendModel });
-        this.persistSession(session);
-        return id;
-      },
-      (err) => {
-        session.pendingBackendSessions.delete(backendName);
-        throw err;
-      },
-    );
-    session.pendingBackendSessions.set(backendName, promise);
-    return promise;
+    const id = await backend.createSession({ cwd: session.cwd, backendModel });
+    session.backendSessions.set(backendName, { sessionId: id, backendModel });
+    this.persistSession(session);
+    return id;
   }
 
   private flattenPrompt(blocks: AcpContentBlock[]): string {
@@ -512,22 +514,12 @@ export class ModelRouter {
   // ---- ACP agent method handlers ----
 
   async handleInitialize(): Promise<AcpInitializeResponse> {
-    // T3 Code's client detects ACP v2 by the presence of `info` in the
-    // initialize response ("info" in response). Without it the whole session
-    // is treated as v1, config-option normalization is skipped, and the
-    // runtime crashes reading our model option. Advertise `session/resume`:
-    // T3 releases idle provider sessions and later reopens the thread by
-    // resuming it; without this capability the second prompt in a thread fails
-    // with "ACP agent does not advertise session/load or session/resume".
+    // `capabilities.session` enables the ACP v2 session methods, including
+    // `session/resume` when T3 Code reopens a released provider session.
     return {
       protocolVersion: 2,
       info: { name: "model-router", version: "0.1.0" },
-      agentCapabilities: {
-        loadSession: false,
-        promptCapabilities: { image: false, audio: false, embeddedContext: false },
-        mcpCapabilities: { http: false, sse: false, acp: false },
-        sessionCapabilities: { resume: {} },
-      },
+      capabilities: { session: {} },
       authMethods: [],
     };
   }
@@ -618,6 +610,26 @@ export class ModelRouter {
     return { configOptions: await this.sessionConfigOptions(session) };
   }
 
+  handleSessionList(params: { cwd?: string | null }) {
+    const sessions = listPersistedSessions()
+      .filter((session) => params.cwd == null || session.cwd === params.cwd)
+      .map((session) => ({ sessionId: session.id, cwd: session.cwd }));
+    return { sessions };
+  }
+
+  async handleSessionClose(params: { sessionId?: string }): Promise<void> {
+    const session = params.sessionId ? this.sessions.get(params.sessionId) : undefined;
+    if (!session) return;
+
+    const cancellation = this.handleCancel(params);
+    this.sessions.delete(session.id);
+    await cancellation;
+    await Promise.allSettled(session.pendingBackendSessions.values());
+    for (const [name, ref] of session.backendSessions) {
+      if (!ref.needsResume) await this.backends.get(name)?.closeSession?.(ref.sessionId);
+    }
+  }
+
   async handleSetConfigOption(params: { sessionId?: string; configId?: string; value?: unknown }): Promise<{ configOptions: AcpConfigOption[] }> {
     const session = params.sessionId ? this.sessions.get(params.sessionId) : undefined;
     if (!session) throw new Error(`unknown session ${String(params.sessionId)}`);
@@ -666,8 +678,11 @@ export class ModelRouter {
     }
 
     const { backend, backendModel } = await this.resolveBackend(session);
+    if (this.sessions.get(session.id) !== session) return { stopReason: "cancelled" };
     const backendSessionId = await this.ensureBackendSession(session, backend.name, backendModel);
-    this.activeTurns.set(session.id, { backend: backend.name, backendSessionId });
+    if (this.sessions.get(session.id) !== session) return { stopReason: "cancelled" };
+    const active = { backend: backend.name, backendSessionId };
+    this.activeTurns.set(session.id, active);
     try {
       const turn = await backend.prompt(
         backendSessionId,
@@ -685,7 +700,7 @@ export class ModelRouter {
       );
       throw err;
     } finally {
-      this.activeTurns.delete(session.id);
+      if (this.activeTurns.get(session.id) === active) this.activeTurns.delete(session.id);
     }
   }
 

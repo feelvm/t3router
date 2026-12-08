@@ -1,6 +1,21 @@
+import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 
-import { rpcErrorMessage } from "../src/jsonrpc.ts";
+import { NdjsonRpc, rpcErrorMessage } from "../src/jsonrpc.ts";
+
+describe("NdjsonRpc requests", () => {
+  it("rejects requests without a deadline when the connection closes", async () => {
+    const rpc = new NdjsonRpc({ stdin: new PassThrough(), stdout: new PassThrough() }, "jsonrpc2", {
+      onRequest: async () => ({}),
+      onNotification: () => {},
+    });
+    const pending = rpc.request("session/prompt", {}, null);
+    rpc.dispose();
+
+    await expect(pending).rejects.toThrow("Connection closed while a request was pending");
+    await expect(rpc.request("session/prompt", {}, null)).rejects.toThrow("Connection is closed");
+  });
+});
 
 describe("rpcErrorMessage", () => {
   it("unwraps nested JSON-RPC error envelopes", () => {

@@ -15,6 +15,10 @@ export function createAgentHandler(rpc: NdjsonRpc, router: ModelRouter) {
           return router.handleInitialize();
         case "session/new":
           return router.handleSessionNew(params as { cwd?: string });
+        case "session/list":
+          return router.handleSessionList(params as { cwd?: string | null });
+        case "session/close":
+          return router.handleSessionClose(params as { sessionId?: string });
         case "session/set_config_option":
           return router.handleSetConfigOption(
             params as { sessionId?: string; configId?: string; value?: unknown },

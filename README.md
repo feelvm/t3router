@@ -73,11 +73,8 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
 
 ## Notes
 
-- **ACP v2 detection quirk**: T3 Code's client detects v2 agents by the presence of `info` in the
-  initialize response. Without it, the whole session is treated as v1, config-option
-  normalization is skipped, and the runtime crashes reading the model catalog — the instance ends
-  up with no discovered models. The router therefore returns `{protocolVersion: 2, info: {...},
-  authMethods: []}` and no `capabilities.session`.
+- **ACP v2 initialization**: The router returns `info` for T3 Code's protocol detection and
+  `capabilities.session: {}` to advertise the session lifecycle methods.
 - **Electron**: T3 Code runs ACP agents under Electron with `ELECTRON_RUN_AS_NODE=1`; the zcode
   backend re-applies the flag for its own CLI child, and the opencode backend falls back through
   common install paths when PATH is stripped.
@@ -86,9 +83,8 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
   alone does not settle the turn. The router emits that idle update (carrying the backend's stop
   reason) immediately before answering the prompt, so a finished output also finishes the thread.
 - **Sessions resume across router restarts**: T3 Code releases idle provider sessions and kills the
-  router process, then reopens the thread with `session/resume`. The router advertises that
-  capability (`agentCapabilities.sessionCapabilities.resume`) and persists each session's backend
-  native ids at `~/.model-router/sessions/` (a small JSON per session, pruned after two weeks). On
+  router process, then reopens the thread with `session/resume`. The router persists each session's
+  backend native ids at `~/.model-router/sessions/` (a small JSON per session, pruned after two weeks). On
   resume the next prompt reattaches the backend conversation (`session/resume` for both OpenCode and
   ZCode) instead of starting over. If a backend cannot resume (session expired, worktree moved,
   backend removed), the router logs it and starts a fresh backend session for that thread.
@@ -112,10 +108,13 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
   catalog (incl. any providers wired into ZCode, e.g. OpenCode Go) is auto-discovered. Reasoning
   level defaults to `max` (zai-api models require one).
 - opencode backend: a persistent child `opencode acp` process; models are discovered from a probe
-  session; fs/terminal/permission requests are relayed to T3 Code.
+  session; fs/terminal/permission requests are relayed to T3 Code. Prompts can run until OpenCode
+  finishes, the turn is cancelled, or the backend disconnects. On Windows,
+  `backends.opencode.command` can point directly to the CLI executable if a package-manager
+  launcher fails to start it.
 - Prompts are flattened to text in v1 (image/resource blocks are noted, not forwarded).
-- `session/load` is not supported (`loadSession: false`); T3 Code resumes released sessions with
-  `session/resume` instead, which the router implements without replaying history.
+- T3 Code reattaches released ACP v2 sessions with `session/resume`. The router restores backend
+  context while T3 Code retains the transcript it has already recorded.
 - zcode sessions use the configured permission `mode` (default `yolo`) since headless permission
   prompts aren't answered in v1.
 

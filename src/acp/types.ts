@@ -12,28 +12,13 @@ export interface AcpAuthMethod {
   description?: string;
 }
 
-export interface AcpAgentCapabilities {
-  loadSession?: boolean;
-  promptCapabilities?: { image?: boolean; audio?: boolean; embeddedContext?: boolean };
-  mcpCapabilities?: { http?: boolean; sse?: boolean; acp?: boolean };
-  sessionCapabilities?: {
-    /** Supplying `{}` advertises `session/resume` support. */
-    resume?: Record<string, never> | null;
-    [k: string]: unknown;
-  };
-  [k: string]: unknown;
-}
-
 export interface AcpInitializeResponse {
-  /** ACP v2 wire shape: `info` is what T3 Code's client keys v2 detection on. */
-  protocolVersion: number;
+  protocolVersion: 2;
   info: { name: string; version?: string };
-  /**
-   * T3 Code's ACP v2 client reads capabilities here (not at `capabilities`).
-   * The router advertises `session/resume` so a thread keeps working after T3
-   * releases its idle provider session and respawns the router.
-   */
-  agentCapabilities?: AcpAgentCapabilities;
+  capabilities: {
+    /** An empty object enables the ACP v2 baseline session methods. */
+    session: Record<string, never>;
+  };
   authMethods: AcpAuthMethod[];
 }
 
