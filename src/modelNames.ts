@@ -34,6 +34,8 @@ function keepFamilyVersionHyphen(name: string): string {
 }
 
 export function prettyModelName(backend: string, name: string, backendModel: string): string {
+  // Antigravity's ACP already reports the display name ("Gemini 4 Neon (High)").
+  if (backend === "antigravity") return name;
   if (backend === "zcode") {
     return keepFamilyVersionHyphen(
       name

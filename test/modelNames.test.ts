@@ -21,6 +21,15 @@ describe("prettyModelName", () => {
     );
   });
 
+  it("keeps Antigravity's own display names", () => {
+    expect(prettyModelName("antigravity", "Gemini 4 Hydrogen (High)", "gemini-4-hydrogen-high")).toBe(
+      "Gemini 4 Hydrogen (High)",
+    );
+    expect(prettyModelName("antigravity", "Gemini 4 Neon (XHigh)", "gemini-4-neon-xhigh")).toBe(
+      "Gemini 4 Neon (XHigh)",
+    );
+  });
+
   it("formats other opencode families and suffixes", () => {
     expect(
       prettyModelName("opencode", "OpenCode Go / DeepSeek V4.1 Flash 1017", "opencode-go/deepseek-v4.1-flash"),

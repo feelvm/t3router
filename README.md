@@ -5,8 +5,9 @@ advertises one merged model catalog and routes each model to the harness that sh
 
 ```
 T3 Code (stock) ──ACP stdio──> model-router
-                                 ├─ zcode    → `zcode app-server` (ZCode desktop CLI protocol)
-                                 └─ opencode → `opencode acp` (official ACP agent)
+                                 ├─ zcode       → `zcode app-server` (ZCode desktop CLI protocol)
+                                 ├─ opencode    → `opencode acp` (official ACP agent)
+                                 └─ antigravity → `agy acp` (Google Antigravity CLI, Gemini account)
 ```
 
 No T3 Code changes, no fork: the router registers as an **ACP Registry → Local command** provider
@@ -33,9 +34,10 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
   router mirrors the app's own copy to `<cliDir>/provider/` before spawning (additive,
   self-refreshing).
 - **The advertised picker follows the rules**: each model is listed under the backend that routing
-  actually decides on (grouped as "Z.ai (ZCode)" / "OpenCode" headers in T3 Code's picker), so what
-  you pick is always what serves it. An id whose rule points elsewhere is not listed under the
-  wrong backend; it stays reachable via the serving backend's own id or as a T3 Code custom model.
+  actually decides on (grouped as "Z.ai (ZCode)" / "OpenCode" / "Antigravity" headers in T3 Code's
+  picker), so what you pick is always what serves it. An id whose rule points elsewhere is not
+  listed under the wrong backend; it stays reachable via the serving backend's own id or as a
+  T3 Code custom model.
 - **Reasoning levels**: zcode/zai models expose a `low/high/max` reasoning selector (learned per
   model by T3 Code's probe); opencode models use the child agent's defaults.
 - If a rule matches but the backend has no such model, the id is passed through to the backend
@@ -47,7 +49,8 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
   opencode relays its own `usage_update`; the zcode backend maps the app-server's
   `turn.completed` usage onto it.
 - Billing always lands on the serving backend's account: zai models → your ZCode/z.ai login,
-  `opencode-go/*` models → your OpenCode Go sub. The router itself meters nothing.
+  `opencode-go/*` models → your OpenCode Go sub, Gemini models → the Google account signed into
+  Antigravity. The router itself meters nothing.
 - T3 Code's Usage page aggregates native drivers only, so the Router instance won't get a row
   there; z.ai-side totals live in the z.ai console.
 - For fully separate rows/thread labels, run two router instances with `onlyBackend` set:
@@ -112,6 +115,13 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
   finishes, the turn is cancelled, or the backend disconnects. On Windows,
   `backends.opencode.command` can point directly to the CLI executable if a package-manager
   launcher fails to start it.
+- antigravity backend: a persistent child `agy acp` process using the machine's signed-in Gemini
+  account. Models are discovered from the probe session's effort-qualified ids
+  (`gemini-4-hydrogen-high`, …) and each session switches model through `session/set_model`.
+  Gemini 4 Neon is imported explicitly for now because Antigravity only lists it for
+  `GEMINI_API_KEY` / Application Default Credentials sessions; selecting it on an account without
+  access reports a failed turn instead of silently falling back. Set
+  `backends.antigravity.command` if `agy` is not on PATH or under `%LOCALAPPDATA%\agy\bin`.
 - Prompts are flattened to text in v1 (image/resource blocks are noted, not forwarded).
 - T3 Code reattaches released ACP v2 sessions with `session/resume`. The router restores backend
   context while T3 Code retains the transcript it has already recorded.

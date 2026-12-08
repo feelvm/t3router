@@ -28,6 +28,7 @@ import { loadConfig, type RouterConfig } from "./config.ts";
 import type { Backend, BackendModel } from "./backends/types.ts";
 import { ZcodeBackend } from "./backends/zcode.ts";
 import { OpencodeBackend } from "./backends/opencode.ts";
+import { AntigravityBackend } from "./backends/antigravity.ts";
 import { isCacheFresh, loadCatalogCache, saveCatalogCache } from "./catalogCache.ts";
 import { prettyModelName } from "./modelNames.ts";
 import {
@@ -106,6 +107,17 @@ export class ModelRouter {
         ),
       );
     }
+    const ag = this.config.backends?.antigravity;
+    if (ag?.enabled !== false) {
+      this.backends.set(
+        "antigravity",
+        new AntigravityBackend(
+          ag ?? {},
+          async (method, params) => this.relayBackendRequest(method, params),
+          this.log,
+        ),
+      );
+    }
   }
 
   /** Backend→parent (T3 Code) request relay: rewrite the session id, await result. */
@@ -123,8 +135,11 @@ export class ModelRouter {
   }
 
   async buildCatalog(): Promise<RoutingBackendCatalog[]> {
+    // Await an in-flight build instead of returning a provisional cache snapshot:
+    // a backend enabled since the cache was written would otherwise stay hidden.
+    if (this.catalogPromise) return this.catalogPromise;
     if (this.catalog.length > 0) return this.catalog;
-    this.catalogPromise ??= this.buildCatalogInner();
+    this.catalogPromise = this.buildCatalogInner();
     return this.catalogPromise;
   }
 
@@ -135,6 +150,19 @@ export class ModelRouter {
     const cached = loadCatalogCache();
     if (cached && cached.backends.length > 0) {
       this.catalog = this.catalogFromBackendModels(cached.backends);
+      const cachedNames = new Set(cached.backends.map((b) => b.backend));
+      const missing = [...this.backends.keys()].filter((name) => !cachedNames.has(name));
+      if (missing.length > 0) {
+        // A backend enabled since the cache was written (e.g. antigravity after
+        // an upgrade): fetch just those, so their models appear immediately
+        // instead of after the 6h TTL.
+        try {
+          await this.fetchAndStoreCatalog(new Set(missing));
+        } catch (err) {
+          this.log(`[router] catalog fetch for ${missing.join(",")} failed: ${String(err)}`);
+        }
+        return this.catalog;
+      }
       if (isCacheFresh(cached)) return this.catalog;
       void this.refreshCatalogInBackground(cached);
       return this.catalog;
@@ -182,13 +210,19 @@ export class ModelRouter {
     return entries;
   }
 
-  private async fetchAndStoreCatalog(): Promise<void> {
+  private async fetchAndStoreCatalog(onlyBackends?: ReadonlySet<string>): Promise<void> {
     // A backend that fails transiently (e.g. spawn races) must not erase its
     // last-known entries: merge failures with the previous cache instead of
     // overwriting.
-    const previous = new Map(loadCatalogCache()?.backends.map((b) => [b.backend, b.models]));
+    const cached = loadCatalogCache();
+    const previous = new Map(cached?.backends.map((b) => [b.backend, b.models]));
     const stored: Array<{ backend: string; models: BackendModel[] }> = [];
     for (const [name, backend] of this.backends) {
+      if (onlyBackends && !onlyBackends.has(name)) {
+        const cachedModels = previous.get(name);
+        if (cachedModels?.length) stored.push({ backend: name, models: cachedModels });
+        continue;
+      }
       try {
         const models = await backend.listModels();
         stored.push({ backend: name, models });

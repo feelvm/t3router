@@ -27,10 +27,18 @@ export interface OpencodeBackendConfig {
   args?: string[];
 }
 
+export interface AntigravityBackendConfig {
+  enabled?: boolean;
+  /** Command that speaks ACP (defaults to "agy"). */
+  command?: string;
+  args?: string[];
+}
+
 export interface RouterConfig {
   backends?: {
     zcode?: ZcodeBackendConfig;
     opencode?: OpencodeBackendConfig;
+    antigravity?: AntigravityBackendConfig;
   };
   rules?: RoutingRule[];
   /** Backend priority used when no rule matches. */
@@ -58,12 +66,14 @@ export function defaultConfig(): RouterConfig {
     backends: {
       zcode: { enabled: true, mode: "yolo", reasoningLevel: "max" },
       opencode: { enabled: true },
+      antigravity: { enabled: true },
     },
     rules: [
       { match: "glm*", backend: "zcode" },
       { match: "deepseek*", backend: "opencode" },
+      { match: "gemini*", backend: "antigravity" },
     ],
-    harnessPriority: ["zcode", "opencode"],
+    harnessPriority: ["zcode", "opencode", "antigravity"],
   };
 }
 
@@ -83,6 +93,7 @@ export function loadConfig(path: string): RouterConfig {
     backends: {
       zcode: { ...base.backends?.zcode, ...user.backends?.zcode },
       opencode: { ...base.backends?.opencode, ...user.backends?.opencode },
+      antigravity: { ...base.backends?.antigravity, ...user.backends?.antigravity },
     },
     rules: user.rules ?? base.rules,
     harnessPriority: user.harnessPriority ?? base.harnessPriority,

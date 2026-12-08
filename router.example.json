@@ -9,15 +9,21 @@
       "enabled": true,
       "command": "opencode",
       "args": ["acp"]
+    },
+    "antigravity": {
+      "enabled": true,
+      "command": "agy",
+      "args": ["acp"]
     }
   },
   "rules": [
     { "match": "glm-5.3", "backend": "opencode", "model": "opencode-go/glm-5.3" },
     { "match": "glm-5.4", "backend": "opencode", "model": "opencode-go/glm-5.4" },
     { "match": "glm*", "backend": "zcode" },
-    { "match": "deepseek*", "backend": "opencode" }
+    { "match": "deepseek*", "backend": "opencode" },
+    { "match": "gemini*", "backend": "antigravity" }
   ],
-  "harnessPriority": ["zcode", "opencode"],
+  "harnessPriority": ["zcode", "opencode", "antigravity"],
   "defaultModel": "glm-5.3-flash",
-  "onlyModels": ["glm*", "*glm-5.4*", "*deepseek*"]
+  "onlyModels": ["glm*", "*glm-5.4*", "*deepseek*", "*gemini-4-neon*"]
 }

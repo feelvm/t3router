@@ -64,7 +64,7 @@ describe("ModelRouter turn completion", () => {
     writeFileSync(
       configPath,
       JSON.stringify({
-        backends: { zcode: { enabled: false }, opencode: { enabled: false } },
+        backends: { zcode: { enabled: false }, opencode: { enabled: false }, antigravity: { enabled: false } },
         rules: [{ match: "test-model", backend: "fake", model: "fake/model" }],
         staticModels: [{ id: "test-model", name: "Test Model", backend: "fake", backendModel: "fake/model" }],
         defaultModel: "test-model",
