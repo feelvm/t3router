@@ -39,11 +39,11 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
   picker), so what you pick is always what serves it. An id whose rule points elsewhere is not
   listed under the wrong backend; it stays reachable via the serving backend's own id or as a
   T3 Code custom model.
-- **Reasoning levels**: models that advertise levels (zcode/zai models and Antigravity Gemini
-  families) get a `thought_level` reasoning selector, learned per model by T3 Code's probe.
-  Antigravity's effort-qualified Gemini ids are collapsed into one picker entry per family;
-  choosing a level selects the matching `…-low/medium/high/xhigh` model on the backend. Other
-  opencode models use the child agent's defaults.
+- **Reasoning levels**: models that advertise levels get a `thought_level` reasoning selector,
+  learned per model by T3 Code's probe. That covers zcode/zai models, Antigravity Gemini families
+  (whose effort-qualified ids are collapsed into one picker entry; choosing a level selects the
+  matching `…-low/medium/high/xhigh` model), and OpenCode models (the catalog probe reads the
+  child's per-model `effort` levels, and each prompt selects the chosen level before running).
 - If a rule matches but the backend has no such model, the id is passed through to the backend
   (a clear backend error beats silently not routing).
 

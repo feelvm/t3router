@@ -20,7 +20,7 @@ export interface CachedCatalog {
   backends: Array<{ backend: string; models: BackendModel[] }>;
 }
 
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 const cachePath = () => join(homedir(), ".model-router", "catalog-cache.json");

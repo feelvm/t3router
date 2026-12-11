@@ -19,6 +19,35 @@ import { BackendError, type Backend, type BackendModel, type BackendTurn, type B
 
 type RelayToParent = (method: string, params: Record<string, unknown>) => Promise<unknown>;
 
+/** Children on the ACP v2 wire use `configId`; some v1 agents answer with `id`. */
+type ChildConfigOption = AcpConfigOption & { id?: string };
+
+function configOptionId(option: ChildConfigOption | undefined): string {
+  return option?.configId ?? option?.id ?? "";
+}
+
+function selectOptionChoices(
+  option: ChildConfigOption | undefined,
+): Array<{ value: string; name: string }> {
+  if (!option || option.type !== "select" || !option.options) return [];
+  const choices: Array<{ value: string; name: string }> = [];
+  const entries = option.options as ReadonlyArray<
+    { value: string; name: string } | { options: ReadonlyArray<{ value: string; name: string }> }
+  >;
+  for (const entry of entries) {
+    if ("options" in entry) {
+      for (const child of entry.options) choices.push({ value: child.value, name: child.name });
+    } else {
+      choices.push({ value: entry.value, name: entry.name });
+    }
+  }
+  return choices;
+}
+
+function selectOptionValues(option: ChildConfigOption | undefined): string[] {
+  return selectOptionChoices(option).map((choice) => choice.value);
+}
+
 export interface AcpChildSettings {
   /** Backend name used by routing and config. */
   name: string;
@@ -52,6 +81,8 @@ export class AcpChildBackend implements Backend {
   private readonly handlers = new Map<string, BackendEventHandler>();
   private catalog: BackendModel[] | null = null;
   private catalogPromise: Promise<BackendModel[]> | null = null;
+  /** Child config id for its reasoning selector (OpenCode: "effort"). */
+  private reasoningConfigId: string | null = null;
 
   constructor(
     private readonly settings: AcpChildSettings,
@@ -146,6 +177,38 @@ export class AcpChildBackend implements Backend {
     );
   }
 
+  /** Remember the child's reasoning selector so prompts can set its effort. */
+  private captureReasoningOption(value: unknown): void {
+    const configOptions = (value as { configOptions?: unknown } | undefined)?.configOptions;
+    if (!Array.isArray(configOptions)) return;
+    for (const option of configOptions as ChildConfigOption[]) {
+      if (option?.type === "select" && option.category === "thought_level") {
+        const id = configOptionId(option);
+        if (id) this.reasoningConfigId = id;
+      }
+    }
+  }
+
+  /** Per-model reasoning levels from the child's current config options. */
+  private reasoningLevelsFrom(value: unknown): Pick<BackendModel, "reasoningLevels" | "defaultReasoningLevel"> {
+    const configOptions = (value as { configOptions?: unknown } | undefined)?.configOptions;
+    if (!Array.isArray(configOptions)) return {};
+    const option = (configOptions as ChildConfigOption[]).find(
+      (candidate) =>
+        candidate?.type === "select" &&
+        (candidate.category === "thought_level" ||
+          (this.reasoningConfigId !== null && configOptionId(candidate) === this.reasoningConfigId)),
+    );
+    const levels = selectOptionValues(option);
+    if (levels.length === 0) return {};
+    return {
+      reasoningLevels: levels,
+      ...(typeof option?.currentValue === "string"
+        ? { defaultReasoningLevel: option.currentValue }
+        : {}),
+    };
+  }
+
   async listModels(): Promise<BackendModel[]> {
     if (this.catalog) return this.catalog;
     this.catalogPromise ??= this.fetchCatalog();
@@ -162,6 +225,8 @@ export class AcpChildBackend implements Backend {
       configOptions?: AcpConfigOption[];
       models?: { availableModels?: Array<{ modelId?: string; name?: string }> } | null;
     };
+    this.captureReasoningOption(result);
+    const configOptions = (result?.configOptions ?? []) as ChildConfigOption[];
     const models: BackendModel[] = [];
     const available = result?.models?.availableModels ?? [];
     if (this.settings.catalogSource === "available-models" && available.length > 0) {
@@ -175,17 +240,60 @@ export class AcpChildBackend implements Backend {
         }
       }
     } else {
-      const modelOption = (result?.configOptions ?? []).find(
+      const modelOption = configOptions.find(
         (o) => o.type === "select" && (o.category === "model" || o.name.toLowerCase() === "model"),
       );
-      if (modelOption && Array.isArray(modelOption.options)) {
-        for (const opt of modelOption.options) {
-          const name = opt.name || opt.value;
+      const modelChoices = selectOptionChoices(modelOption);
+      const reasoningOption = configOptions.find(
+        (o) => o.type === "select" && o.category === "thought_level",
+      );
+      const modelConfigId = configOptionId(modelOption) || "model";
+      const originalModel = typeof modelOption?.currentValue === "string" ? modelOption.currentValue : undefined;
+      let selectedModel = originalModel;
+      if (modelChoices.length > 0) {
+        for (const choice of modelChoices) {
+          // The child reports effort levels for the currently selected model only,
+          // so switch through each model to learn its own levels.
+          let optionsForModel: unknown = result;
+          if (
+            reasoningOption &&
+            result.sessionId &&
+            originalModel !== undefined &&
+            choice.value !== originalModel
+          ) {
+            try {
+              const switched = await this.rpc!.request(
+                "session/set_config_option",
+                { sessionId: result.sessionId, configId: modelConfigId, value: choice.value },
+                15_000,
+              );
+              this.captureReasoningOption(switched);
+              optionsForModel = switched;
+              selectedModel = choice.value;
+            } catch (err) {
+              this.log(
+                `[${this.name}] could not probe reasoning levels for ${choice.value}: ${String(err)}`,
+              );
+            }
+          }
           models.push({
-            routerId: modelId(this.name, opt.value),
-            name,
-            backendModel: opt.value,
+            routerId: modelId(this.name, choice.value),
+            name: choice.name || choice.value,
+            backendModel: choice.value,
+            ...this.reasoningLevelsFrom(optionsForModel),
           });
+        }
+        // Some children persist the last selected model; leave the probe as it started.
+        if (reasoningOption && result.sessionId && originalModel !== undefined && selectedModel !== originalModel) {
+          try {
+            await this.rpc!.request(
+              "session/set_config_option",
+              { sessionId: result.sessionId, configId: modelConfigId, value: originalModel },
+              15_000,
+            );
+          } catch {
+            // Probe-session cleanup only.
+          }
         }
       } else if (available.length > 0) {
         for (const m of available) {
@@ -208,8 +316,10 @@ export class AcpChildBackend implements Backend {
     await this.initChild();
     const result = (await this.rpc!.request("session/new", { cwd: opts.cwd, mcpServers: [] }, 60_000)) as {
       sessionId?: string;
+      configOptions?: AcpConfigOption[];
     };
     if (!result?.sessionId) throw new BackendError(`${this.name} session/new returned no sessionId`);
+    this.captureReasoningOption(result);
     const sessionId = result.sessionId;
     await this.applyModel(sessionId, opts.backendModel);
     return sessionId;
@@ -225,10 +335,12 @@ export class AcpChildBackend implements Backend {
     await this.initChild();
     const payload = { sessionId: opts.sessionId, cwd: opts.cwd, mcpServers: [] };
     try {
-      await this.rpc!.request("session/resume", payload, 60_000);
+      const resumed = await this.rpc!.request("session/resume", payload, 60_000);
+      this.captureReasoningOption(resumed);
     } catch (resumeErr) {
       try {
-        await this.rpc!.request("session/load", payload, 60_000);
+        const loaded = await this.rpc!.request("session/load", payload, 60_000);
+        this.captureReasoningOption(loaded);
       } catch (loadErr) {
         throw new BackendError(
           `${this.name} could not resume session ${opts.sessionId}: ${
@@ -248,9 +360,18 @@ export class AcpChildBackend implements Backend {
 
   /** Select the model if it differs from the child's default. */
   protected async applyModel(sessionId: string, backendModel: string): Promise<void> {
-    const selectViaConfigOption = () =>
-      this.rpc!.request("session/set_config_option", { sessionId, configId: "model", value: backendModel });
-    const selectViaSetModel = () => this.rpc!.request("session/set_model", { sessionId, modelId: backendModel });
+    const selectViaConfigOption = async () => {
+      const result = await this.rpc!.request("session/set_config_option", {
+        sessionId,
+        configId: "model",
+        value: backendModel,
+      });
+      this.captureReasoningOption(result);
+    };
+    const selectViaSetModel = async () => {
+      const result = await this.rpc!.request("session/set_model", { sessionId, modelId: backendModel });
+      this.captureReasoningOption(result);
+    };
     const attempts =
       this.settings.modelSelection === "set-model"
         ? [selectViaSetModel, selectViaConfigOption]
@@ -275,12 +396,30 @@ export class AcpChildBackend implements Backend {
     sessionId: string,
     text: string,
     onEvent: BackendEventHandler,
-    _opts?: { reasoningLevel?: string },
+    opts?: { reasoningLevel?: string },
   ): Promise<BackendTurn> {
     await this.ensureStarted();
     if (this.handlers.has(sessionId)) throw new BackendError(`${this.name} session already has an active turn`);
     this.handlers.set(sessionId, onEvent);
     try {
+      const reasoningLevel = opts?.reasoningLevel?.trim();
+      if (reasoningLevel && this.reasoningConfigId) {
+        try {
+          const applied = await this.rpc!.request(
+            "session/set_config_option",
+            { sessionId, configId: this.reasoningConfigId, value: reasoningLevel },
+            30_000,
+          );
+          this.captureReasoningOption(applied);
+        } catch (err) {
+          // The turn still runs at the child's default; surface the reason in the log.
+          this.log(
+            `[${this.name}] reasoning level "${reasoningLevel}" not applied: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+      }
       const result = (await this.rpc!.request(
         "session/prompt",
         { sessionId, prompt: [{ type: "text", text }] as Array<{ type: string; text: string }> },

@@ -418,6 +418,8 @@ export class ModelRouter {
       xhigh: "XHigh",
       max: "Max",
       minimal: "Minimal",
+      none: "None",
+      default: "Default",
       disabled: "Disabled",
       enabled: "Enabled",
     };
@@ -426,9 +428,10 @@ export class ModelRouter {
 
   /**
    * Reasoning-effort selector. Only offered for models that expose levels
-   * (zcode/zai and Antigravity Gemini). `thought_level` is what T3 Code maps
-   * to its reasoning dropdown; the probe opens each model once, so the
-   * per-model option descriptors are learned for every model that has one.
+   * (zcode/zai, Antigravity Gemini and OpenCode effort levels).
+   * `thought_level` is what T3 Code maps to its reasoning dropdown; the probe
+   * opens each model once, so the per-model option descriptors are learned for
+   * every model that has one.
    */
   private thoughtLevelOption(currentModel: { id: string; backend: string; reasoningLevels?: ReadonlyArray<string>; defaultReasoningLevel?: string } | undefined, currentValue?: string): AcpConfigOption | null {
     const levels = currentModel?.reasoningLevels ?? [];
