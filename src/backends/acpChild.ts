@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NdjsonRpc } from "../jsonrpc.ts";
 import type { AcpConfigOption, AcpSessionUpdate } from "../acp/types.ts";
+import { modelSlug } from "../modelNames.ts";
 import { BackendError, type Backend, type BackendModel, type BackendTurn, type BackendEventHandler } from "./types.ts";
 
 type RelayToParent = (method: string, params: Record<string, unknown>) => Promise<unknown>;
@@ -167,7 +168,7 @@ export class AcpChildBackend implements Backend {
       for (const m of available) {
         if (m.modelId) {
           models.push({
-            routerId: m.modelId.toLowerCase(),
+            routerId: modelSlug(m.modelId),
             name: m.name ?? m.modelId,
             backendModel: m.modelId,
           });
@@ -179,16 +180,17 @@ export class AcpChildBackend implements Backend {
       );
       if (modelOption && Array.isArray(modelOption.options)) {
         for (const opt of modelOption.options) {
+          const name = opt.name || opt.value;
           models.push({
-            routerId: (opt.name || opt.value).toLowerCase(),
-            name: opt.name || opt.value,
+            routerId: modelSlug(opt.value),
+            name,
             backendModel: opt.value,
           });
         }
       } else if (available.length > 0) {
         for (const m of available) {
           if (m.modelId) {
-            models.push({ routerId: (m.name ?? m.modelId).toLowerCase(), name: m.name ?? m.modelId, backendModel: m.modelId });
+            models.push({ routerId: modelSlug(m.modelId), name: m.name ?? m.modelId, backendModel: m.modelId });
           }
         }
       }

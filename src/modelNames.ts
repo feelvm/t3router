@@ -33,6 +33,17 @@ function keepFamilyVersionHyphen(name: string): string {
   return name.replace(/\b(GLM|GPT|Longcat) (\d)/g, "$1-$2");
 }
 
+/**
+ * Advertised id for a backend model ref: the last path segment, lowercased.
+ * `opencode-go/GLM-5.4` → `glm-5.4`, `opencode/deepseek-v4.1-flash-free` →
+ * `deepseek-v4.1-flash-free`. This keeps ids consistent across backends
+ * (zcode, opencode, antigravity) instead of leaking the provider-prefixed
+ * display name into the id.
+ */
+export function modelSlug(backendModel: string): string {
+  return (backendModel.split("/").pop() ?? backendModel).trim().toLowerCase();
+}
+
 export function prettyModelName(backend: string, name: string, backendModel: string): string {
   // Antigravity's ACP already reports the display name ("Gemini 4 Neon (High)").
   if (backend === "antigravity") return name;

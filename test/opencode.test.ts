@@ -3,6 +3,51 @@ import { expect, it, vi } from "vitest";
 import { OpencodeBackend } from "../src/backends/opencode.ts";
 import { NdjsonRpc } from "../src/jsonrpc.ts";
 
+it("advertises slug ids instead of lowercased display names", async () => {
+  const rpc = {
+    request: async (method: string) => {
+      if (method !== "session/new") return {};
+      return {
+        sessionId: "probe",
+        configOptions: [
+          {
+            id: "model",
+            type: "select",
+            name: "Model",
+            currentValue: "opencode-go/glm-5.4",
+            options: [
+              { value: "opencode/deepseek-v4.1-flash-free", name: "OpenCode / DeepSeek V4.1 Flash Free" },
+              { value: "opencode-go/deepseek-v4.1-flash", name: "OpenCode Go / DeepSeek V4.1 Flash 1017" },
+              { value: "opencode-go/glm-5.3", name: "OpenCode Go / GLM-5.3" },
+              { value: "opencode-go/glm-5.4", name: "OpenCode Go / GLM-5.4" },
+            ],
+          },
+        ],
+      };
+    },
+    notify: () => {},
+    dispose: () => {},
+  };
+  const backend = new OpencodeBackend({}, async () => ({}));
+  Object.assign(backend, { rpc: rpc as unknown as NdjsonRpc, starting: Promise.resolve() });
+
+  const models = await backend.listModels();
+
+  expect(models.map((m) => m.routerId)).toEqual([
+    "deepseek-v4.1-flash-free",
+    "deepseek-v4.1-flash",
+    "glm-5.3",
+    "glm-5.4",
+  ]);
+  expect(models.map((m) => m.name)).toEqual([
+    "OpenCode / DeepSeek V4.1 Flash Free",
+    "OpenCode Go / DeepSeek V4.1 Flash 1017",
+    "OpenCode Go / GLM-5.3",
+    "OpenCode Go / GLM-5.4",
+  ]);
+  expect(models.find((m) => m.routerId === "glm-5.4")?.backendModel).toBe("opencode-go/glm-5.4");
+});
+
 it("keeps a quiet OpenCode prompt pending past 30 minutes and accepts cancellation", async () => {
   const stdin = new PassThrough();
   const stdout = new PassThrough();

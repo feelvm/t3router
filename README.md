@@ -103,10 +103,13 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
 - **Catalog cache**: backends' model catalogs are cached at `~/.model-router/catalog-cache.json`
   (6h TTL, stale-while-revalidate) so every T3 Code probe/respawn answers `session/new` in
   milliseconds. Delete the file to force a rebuild.
-- **Model ids**: the advertised ids are the backends' labels lowercased (e.g. `glm-5.3-flash`,
-  `glm-5.4`, `deepseek-v4.1-flash`). T3 Code custom models may use either the router id or the backend ref
-  (`zai-api/GLM-5.3-Flash`) — both resolve. Reasoning effort is fixed by `zcode.reasoningLevel`
-  in `router.json` (custom-model capability settings are not forwarded in v1).
+- **Model ids**: the advertised ids are the backends' model refs lowercased with the provider
+  prefix dropped (`opencode-go/GLM-5.4` → `glm-5.4`,
+  `opencode/deepseek-v4.1-flash-free` → `deepseek-v4.1-flash-free`), so every backend shows
+  the same kebab-case shape (`glm-5.3-flash`, `gemini-4-neon-low`). T3 Code custom models may use
+  either the router id or the backend ref (`zai-api/GLM-5.3-Flash`); older name-shaped ids
+  (`opencode go / glm-5.4`) still resolve by display name. Reasoning effort is fixed by
+  `zcode.reasoningLevel` in `router.json` (custom-model capability settings are not forwarded in v1).
 - zcode backend: sessions run in the ZCode CLI's app-server with your ZCode/z.ai login; the model
   catalog (incl. any providers wired into ZCode, e.g. OpenCode Go) is auto-discovered. Reasoning
   level defaults to `max` (zai-api models require one).

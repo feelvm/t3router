@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { prettyModelName } from "../src/modelNames.ts";
+import { modelSlug, prettyModelName } from "../src/modelNames.ts";
+
+describe("modelSlug", () => {
+  it("returns the lowercased backend model leaf, without the provider prefix", () => {
+    expect(modelSlug("opencode-go/GLM-5.4")).toBe("glm-5.4");
+    expect(modelSlug("opencode/deepseek-v4.1-flash-free")).toBe("deepseek-v4.1-flash-free");
+    expect(modelSlug("opencode-go-chat/glm-5.3-flash")).toBe("glm-5.3-flash");
+    expect(modelSlug("gemini-4-neon-low")).toBe("gemini-4-neon-low");
+  });
+});
 
 describe("prettyModelName", () => {
   it("keeps the family/version hyphen for zcode GLM models", () => {

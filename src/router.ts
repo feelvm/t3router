@@ -30,7 +30,7 @@ import { ZcodeBackend } from "./backends/zcode.ts";
 import { OpencodeBackend } from "./backends/opencode.ts";
 import { AntigravityBackend } from "./backends/antigravity.ts";
 import { isCacheFresh, loadCatalogCache, saveCatalogCache } from "./catalogCache.ts";
-import { prettyModelName } from "./modelNames.ts";
+import { modelSlug, prettyModelName } from "./modelNames.ts";
 import {
   listPersistedSessions,
   loadPersistedSession,
@@ -186,7 +186,10 @@ export class ModelRouter {
       entries.push({
         backend,
         models: effective.map((m) => ({
-          id: m.routerId,
+          // Ids are slugs of the backend ref, never the (provider-prefixed)
+          // display name: `opencode go / glm-5.4` and `glm-5.4` would otherwise
+          // appear side by side. Old caches with name-shaped ids normalize here.
+          id: modelSlug(m.backendModel) || m.routerId,
           name: m.name,
           backend,
           backendModel: m.backendModel,
