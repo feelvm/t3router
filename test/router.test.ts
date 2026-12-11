@@ -164,22 +164,28 @@ describe("ModelRouter turn completion", () => {
 
   it("advertises provider/leaf ids and puts reasoning on the thought_level option", async () => {
     router = makeRouter();
+    let promptOpts: { reasoningLevel?: string } | undefined;
     const backend = fakeBackend("end_turn");
     backend.listModels = async () => [
       {
         routerId: "opencodego/glm-5.3-flash",
         name: "glm-5.3-flash",
         backendModel: "opencode-go/glm-5.3-flash",
-        reasoningLevels: ["low", "high", "max"],
-        defaultReasoningLevel: "max",
+        reasoningLevels: ["none", "low", "high", "max", "default"],
+        defaultReasoningLevel: "default",
       },
     ];
+    backend.prompt = async (_sessionId, _text, onEvent, opts) => {
+      promptOpts = opts;
+      onEvent({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done" } });
+      return { stopReason: "end_turn" };
+    };
     const internals = router as unknown as {
       backends: Map<string, Backend>;
       catalog: unknown[];
       catalogPromise: Promise<unknown> | null;
     };
-    internals.backends.set("zcode", backend);
+    internals.backends.set("fake", backend);
     // Rebuild after injecting the backend (the constructor warmed the catalog
     // with every real backend disabled).
     internals.catalog = [];
@@ -209,6 +215,11 @@ describe("ModelRouter turn completion", () => {
         { value: "max", name: "Max" },
       ],
     });
+
+    // With no explicit selection, prompts run at the strongest level, not the
+    // provider's vague default.
+    await router.handleSessionPrompt({ sessionId, prompt: [{ type: "text", text: "hello" }] });
+    expect(promptOpts).toEqual({ reasoningLevel: "max" });
   });
 
   it("migrates an old effort-qualified Gemini id to the collapsed model and level", async () => {

@@ -11,10 +11,10 @@ it("advertises provider/leaf ids and the child's per-model effort levels", async
     { value: "opencode-go/glm-5.4", name: "OpenCode Go / GLM-5.4" },
   ];
   const levelsByModel: Record<string, string[]> = {
-    "opencode/deepseek-v4.1-flash-free": ["low", "high", "max", "default"],
+    "opencode/deepseek-v4.1-flash-free": ["none", "low", "high", "max", "default"],
     "opencode-go/deepseek-v4.1-flash": ["low", "high", "max", "default"],
     "opencode-go/glm-5.3": ["max", "default"],
-    "opencode-go/glm-5.4": ["low", "high", "max", "default"],
+    "opencode-go/glm-5.4": ["none", "low", "high", "max", "default"],
   };
   const effort = (levels: string[]) => ({
     id: "effort",
@@ -70,11 +70,16 @@ it("advertises provider/leaf ids and the child's per-model effort levels", async
   ]);
   expect(models.find((m) => m.routerId === "opencodego/glm-5.4")).toMatchObject({
     backendModel: "opencode-go/glm-5.4",
-    reasoningLevels: ["low", "high", "max", "default"],
-    defaultReasoningLevel: "default",
+    reasoningLevels: ["low", "high", "max"],
+    defaultReasoningLevel: "max",
   });
   expect(models.find((m) => m.routerId === "opencodego/glm-5.3")).toMatchObject({
-    reasoningLevels: ["max", "default"],
+    reasoningLevels: ["max"],
+    defaultReasoningLevel: "max",
+  });
+  expect(models.find((m) => m.routerId === "opencode/deepseek-v4.1-flash-free")).toMatchObject({
+    reasoningLevels: ["low", "high", "max"],
+    defaultReasoningLevel: "max",
   });
 });
 

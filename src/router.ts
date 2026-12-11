@@ -418,12 +418,49 @@ export class ModelRouter {
       xhigh: "XHigh",
       max: "Max",
       minimal: "Minimal",
-      none: "None",
-      default: "Default",
       disabled: "Disabled",
       enabled: "Enabled",
     };
     return labels[level.toLowerCase()] ?? level;
+  }
+
+  /**
+   * Effort values that are not real choices: "none" disables reasoning and
+   * "default" just defers to the provider. The dropdown offers concrete levels
+   * and defaults to the strongest one instead.
+   */
+  private static readonly HIDDEN_REASONING_LEVELS = new Set(["none", "default"]);
+
+  private static visibleReasoningLevels(model: { reasoningLevels?: ReadonlyArray<string> } | undefined): string[] {
+    return (model?.reasoningLevels ?? []).filter(
+      (level) => !ModelRouter.HIDDEN_REASONING_LEVELS.has(level.toLowerCase()),
+    );
+  }
+
+  /** Strongest advertised level (`max`, else the last listed) unless the model names one. */
+  private static strongestReasoningLevel(
+    model: { defaultReasoningLevel?: string } | undefined,
+    levels: ReadonlyArray<string>,
+  ): string | undefined {
+    const configured = model?.defaultReasoningLevel;
+    const configuredLevel = configured
+      ? levels.find((level) => level.toLowerCase() === configured.toLowerCase())
+      : undefined;
+    if (configuredLevel) return configuredLevel;
+    return levels.find((level) => level.toLowerCase() === "max") ?? levels[levels.length - 1];
+  }
+
+  /** The level a prompt should run at: the session's choice, else the model default. */
+  private static effectiveReasoningLevel(
+    model: { reasoningLevels?: ReadonlyArray<string>; defaultReasoningLevel?: string } | undefined,
+    wanted: string | undefined,
+  ): string | undefined {
+    const levels = ModelRouter.visibleReasoningLevels(model);
+    if (levels.length === 0) return undefined;
+    const chosen = wanted
+      ? levels.find((level) => level.toLowerCase() === wanted.toLowerCase())
+      : undefined;
+    return chosen ?? ModelRouter.strongestReasoningLevel(model, levels);
   }
 
   /**
@@ -434,16 +471,18 @@ export class ModelRouter {
    * every model that has one.
    */
   private thoughtLevelOption(currentModel: { id: string; backend: string; reasoningLevels?: ReadonlyArray<string>; defaultReasoningLevel?: string } | undefined, currentValue?: string): AcpConfigOption | null {
-    const levels = currentModel?.reasoningLevels ?? [];
+    const levels = ModelRouter.visibleReasoningLevels(currentModel);
     if (levels.length === 0) return null;
-    const selected = currentValue && levels.includes(currentValue) ? currentValue : undefined;
+    const selected = currentValue
+      ? levels.find((level) => level.toLowerCase() === currentValue.toLowerCase())
+      : undefined;
     return {
       configId: "thought_level",
       name: "Reasoning",
       description: "Reasoning effort for this model.",
       category: "thought_level",
       type: "select",
-      currentValue: selected ?? currentModel?.defaultReasoningLevel ?? levels[levels.length - 1]!,
+      currentValue: selected ?? ModelRouter.strongestReasoningLevel(currentModel, levels)!,
       options: levels.map((l) => ({ value: l, name: ModelRouter.reasoningLabel(l) })),
     };
   }
@@ -725,9 +764,9 @@ export class ModelRouter {
 
     if (params.configId === "thought_level") {
       const current = ModelRouter.findModel(models, session.modelId);
-      const allowed = current?.reasoningLevels ?? [];
+      const allowed = ModelRouter.visibleReasoningLevels(current);
       const next = String(params.value ?? "").toLowerCase();
-      if (allowed.length > 0 && !allowed.includes(next)) {
+      if (allowed.length > 0 && !allowed.some((level) => level.toLowerCase() === next)) {
         throw new Error(`unknown reasoning level "${next}" for ${session.modelId}`);
       }
       session.thoughtLevel = next;
@@ -775,12 +814,16 @@ export class ModelRouter {
     if (this.sessions.get(session.id) !== session) return { stopReason: "cancelled" };
     const active = { backend: backend.name, backendSessionId };
     this.activeTurns.set(session.id, active);
+    // No selection (or a legacy "default"/"none") runs at the model's strongest
+    // advertised effort, which is "max" wherever the provider supports it.
+    const model = await this.findAdvertisedModel(session.modelId);
+    const reasoningLevel = ModelRouter.effectiveReasoningLevel(model, session.thoughtLevel);
     try {
       const turn = await backend.prompt(
         backendSessionId,
         text,
         (update) => this.emitUpdate(session.id, update),
-        { reasoningLevel: session.thoughtLevel },
+        { reasoningLevel },
       );
       this.emitTurnIdle(session.id, turn.stopReason);
       return { stopReason: turn.stopReason };

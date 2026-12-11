@@ -44,6 +44,8 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
   (whose effort-qualified ids are collapsed into one picker entry; choosing a level selects the
   matching `…-low/medium/high/xhigh` model), and OpenCode models (the catalog probe reads the
   child's per-model `effort` levels, and each prompt selects the chosen level before running).
+  Non-choices (`none`, `default`) are hidden, and a model with no explicit selection runs at its
+  strongest level (`max` where offered).
 - If a rule matches but the backend has no such model, the id is passed through to the backend
   (a clear backend error beats silently not routing).
 

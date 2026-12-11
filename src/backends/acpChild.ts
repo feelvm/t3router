@@ -199,13 +199,16 @@ export class AcpChildBackend implements Backend {
         (candidate.category === "thought_level" ||
           (this.reasoningConfigId !== null && configOptionId(candidate) === this.reasoningConfigId)),
     );
-    const levels = selectOptionValues(option);
+    // Hide non-choices: "none" turns reasoning off and "default" defers to the
+    // provider. The router defaults to the strongest concrete level instead.
+    const levels = selectOptionValues(option).filter(
+      (level) => level.toLowerCase() !== "none" && level.toLowerCase() !== "default",
+    );
     if (levels.length === 0) return {};
+    const defaultLevel = levels.find((level) => level.toLowerCase() === "max") ?? levels[levels.length - 1];
     return {
       reasoningLevels: levels,
-      ...(typeof option?.currentValue === "string"
-        ? { defaultReasoningLevel: option.currentValue }
-        : {}),
+      ...(defaultLevel === undefined ? {} : { defaultReasoningLevel: defaultLevel }),
     };
   }
 
