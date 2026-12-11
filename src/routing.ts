@@ -5,8 +5,8 @@
  *  1. Explicit rules (exact match, then suffix-after-"/", then trailing-`*` wildcard
  *     prefix match) against the requested id, its aliases, and display name.
  *  2. Auto-match across backend catalogs in `harnessPriority` order: exact id,
- *     then suffix match (e.g. "glm-5.3-flash" matches "opencode-go/glm-5.3-flash"),
- *     then display name.
+ *     then suffix match (e.g. "glm-5.3-flash" matches
+ *     "opencodego/glm-5.3-flash"), then display name.
  * First backend that offers the model wins within each tier.
  */
 
@@ -65,15 +65,19 @@ export function matchesModelPattern(value: string, pattern: string): boolean {
   const v = norm(value);
   const p = norm(pattern);
   if (!p) return false;
-  if (p === v) return true;
-  if (p === suffixOf(v)) return true;
-  if (p.startsWith("*") && p.endsWith("*") && p.length > 2) {
-    return v.includes(p.slice(1, -1));
-  }
-  if (p.startsWith("*") && p.length > 1) {
-    return v.endsWith(p.slice(1));
-  }
-  return p.endsWith("*") && v.startsWith(p.slice(0, -1));
+  // Advertised ids are `provider/leaf`; users still write `glm*` or
+  // `gemini-4-neon`. Match either the full id or its leaf.
+  const candidates = v.includes("/") ? [v, suffixOf(v)] : [v];
+  return candidates.some((candidate) => {
+    if (p === candidate) return true;
+    if (p.startsWith("*") && p.endsWith("*") && p.length > 2) {
+      return candidate.includes(p.slice(1, -1));
+    }
+    if (p.startsWith("*") && p.length > 1) {
+      return candidate.endsWith(p.slice(1));
+    }
+    return p.endsWith("*") && candidate.startsWith(p.slice(0, -1));
+  });
 }
 
 /** Match `requested` against a rule pattern: exact, suffix, or trailing-* wildcard. */
@@ -81,8 +85,14 @@ function ruleTier(requested: string, pattern: string): "exact" | "suffix" | "wil
   const p = norm(pattern);
   const r = norm(requested);
   if (p === r) return "exact";
-  if (p === suffixOf(r)) return "suffix";
-  if (p.endsWith("*") && r.startsWith(p.slice(0, -1))) return "wildcard";
+  const leaf = suffixOf(r);
+  if (p === leaf) return "suffix";
+  if (p.endsWith("*")) {
+    const prefix = p.slice(0, -1);
+    // Rules keep matching after ids gain a provider namespace: `glm*` still
+    // hits both `glm-5.3-flash` and `opencodego/glm-5.3-flash`.
+    if (r.startsWith(prefix) || leaf.startsWith(prefix)) return "wildcard";
+  }
   return null;
 }
 

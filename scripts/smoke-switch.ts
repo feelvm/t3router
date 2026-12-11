@@ -49,13 +49,13 @@ const session = (await request("session/new", { cwd: join(import.meta.dirname, "
 };
 const sid = session.sessionId;
 
-await request("session/set_config_option", { sessionId: sid, configId: "model", value: "glm-5.3-flash" });
-process.stdout.write("\n[glm-5.3-flash] ");
+await request("session/set_config_option", { sessionId: sid, configId: "model", value: "opencodego/glm-5.3-flash" });
+process.stdout.write("\n[opencodego/glm-5.3-flash] ");
 const r1 = (await request("session/prompt", { sessionId: sid, prompt: [{ type: "text", text: "Reply with exactly: FROM-GLM" }] })) as { stopReason: string };
 process.stdout.write(`  → ${r1.stopReason}\n`);
 
-await request("session/set_config_option", { sessionId: sid, configId: "model", value: "deepseek-v4.1-flash" });
-process.stdout.write("\n[deepseek-v4.1-flash] ");
+await request("session/set_config_option", { sessionId: sid, configId: "model", value: "opencodego/deepseek-v4.1-flash" });
+process.stdout.write("\n[opencodego/deepseek-v4.1-flash] ");
 const r2 = (await request("session/prompt", { sessionId: sid, prompt: [{ type: "text", text: "Reply with exactly: FROM-DEEPSEEK" }] })) as { stopReason: string };
 process.stdout.write(`  → ${r2.stopReason}\n`);
 

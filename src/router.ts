@@ -30,7 +30,7 @@ import { ZcodeBackend } from "./backends/zcode.ts";
 import { OpencodeBackend } from "./backends/opencode.ts";
 import { AntigravityBackend } from "./backends/antigravity.ts";
 import { isCacheFresh, loadCatalogCache, saveCatalogCache } from "./catalogCache.ts";
-import { modelSlug, prettyModelName } from "./modelNames.ts";
+import { modelId, prettyModelName } from "./modelNames.ts";
 import {
   listPersistedSessions,
   loadPersistedSession,
@@ -186,10 +186,11 @@ export class ModelRouter {
       entries.push({
         backend,
         models: effective.map((m) => ({
-          // Ids are slugs of the backend ref, never the (provider-prefixed)
-          // display name: `opencode go / glm-5.4` and `glm-5.4` would otherwise
-          // appear side by side. Old caches with name-shaped ids normalize here.
-          id: modelSlug(m.backendModel) || m.routerId,
+          // Ids are `provider/leaf` from the backend ref, never the
+          // (provider-prefixed) display name: `opencodego/glm-5.4`, not
+          // `opencode go / glm-5.4`. Old caches with name-shaped ids normalize
+          // here too.
+          id: m.backendModel ? modelId(backend, m.backendModel) : m.routerId,
           name: m.name,
           backend,
           backendModel: m.backendModel,
@@ -244,13 +245,14 @@ export class ModelRouter {
       await this.fetchAndStoreCatalog();
       // Live sessions created from the stale cache get the fresh option set.
       const models = await this.advertisedModels();
-      const current = this.config.defaultModel?.toLowerCase();
-      const modelId = current && models.some((m) => m.id === current) ? current : models[0]?.id;
+      const modelId = ModelRouter.findModel(models, this.config.defaultModel)?.id ?? models[0]?.id;
       if (modelId) {
         for (const session of this.sessions.values()) {
           this.emitUpdate(session.id, {
             sessionUpdate: "config_option_update",
-            configOptions: [this.modelConfigOption(session.modelId, models)],
+            configOptions: [
+              this.modelConfigOption(ModelRouter.findModel(models, session.modelId)?.id ?? session.modelId, models),
+            ],
           });
         }
       }
@@ -317,6 +319,36 @@ export class ModelRouter {
     return [...byId.values()];
   }
 
+  private static findModel<T extends { id: string; name: string; backendModel: string }>(
+    models: ReadonlyArray<T>,
+    wanted: string | undefined,
+  ): T | undefined {
+    const value = wanted?.trim().toLowerCase();
+    if (!value) return undefined;
+    return (
+      models.find((m) => m.id === value) ??
+      models.find((m) => m.id.slice(m.id.lastIndexOf("/") + 1) === value) ??
+      models.find((m) => m.backendModel.toLowerCase() === value) ??
+      models.find((m) => m.name.toLowerCase() === value)
+    );
+  }
+
+  /**
+   * Older Antigravity threads selected an effort-qualified id
+   * (`gemini-4-neon-low`) before levels were collapsed. Map it back to the
+   * family model + level so the thread keeps its effort.
+   */
+  private static effortSelection<T extends { reasoningLevels?: ReadonlyArray<string> }>(
+    models: ReadonlyArray<T & { id: string; name: string; backendModel: string }>,
+    wanted: string | undefined,
+  ): { model: T & { id: string; name: string; backendModel: string }; level: string } | undefined {
+    const value = wanted?.trim().toLowerCase();
+    const match = value ? /^(.*)-(low|medium|high|xhigh)$/.exec(value) : null;
+    if (!match) return undefined;
+    const model = ModelRouter.findModel(models, match[1]);
+    return model?.reasoningLevels?.includes(match[2]!) ? { model, level: match[2]! } : undefined;
+  }
+
   private static backendLabel(backend: string): string {
     if (backend === "zcode") return "ZCode";
     if (backend === "opencode") return "OpenCode";
@@ -378,39 +410,54 @@ export class ModelRouter {
     };
   }
 
+  private static reasoningLabel(level: string): string {
+    const labels: Record<string, string> = {
+      low: "Low",
+      medium: "Medium",
+      high: "High",
+      xhigh: "XHigh",
+      max: "Max",
+      minimal: "Minimal",
+      disabled: "Disabled",
+      enabled: "Enabled",
+    };
+    return labels[level.toLowerCase()] ?? level;
+  }
+
   /**
    * Reasoning-effort selector. Only offered for models that expose levels
-   * (zcode/zai). Deliberately uses a NEUTRAL category (not "thought_level"):
-   * T3 Code treats thought-level options as model-specific and strips them
-   * from other models' capabilities, so the reasoning control would only
-   * appear for whichever model happened to be current during the probe. A
-   * neutral category lands the descriptor in every model's shared
-   * capabilities — visible immediately for all models that support it.
+   * (zcode/zai and Antigravity Gemini). `thought_level` is what T3 Code maps
+   * to its reasoning dropdown; the probe opens each model once, so the
+   * per-model option descriptors are learned for every model that has one.
    */
   private thoughtLevelOption(currentModel: { id: string; backend: string; reasoningLevels?: ReadonlyArray<string>; defaultReasoningLevel?: string } | undefined, currentValue?: string): AcpConfigOption | null {
     const levels = currentModel?.reasoningLevels ?? [];
     if (levels.length === 0) return null;
+    const selected = currentValue && levels.includes(currentValue) ? currentValue : undefined;
     return {
       configId: "thought_level",
       name: "Reasoning",
       description: "Reasoning effort for this model.",
-      category: "reasoning",
+      category: "thought_level",
       type: "select",
-      currentValue: currentValue ?? currentModel?.defaultReasoningLevel ?? levels[levels.length - 1]!,
-      options: levels.map((l) => ({ value: l, name: l })),
+      currentValue: selected ?? currentModel?.defaultReasoningLevel ?? levels[levels.length - 1]!,
+      options: levels.map((l) => ({ value: l, name: ModelRouter.reasoningLabel(l) })),
     };
   }
 
   private async findAdvertisedModel(id: string) {
     const models = await this.advertisedModels();
-    return models.find((m) => m.id === id.toLowerCase());
+    return ModelRouter.findModel(models, id);
   }
 
   /** Full option set for a session: the grouped model list plus the reasoning selector (when the current model supports it). */
   private async sessionConfigOptions(session: RouterSession): Promise<AcpConfigOption[]> {
     const models = await this.advertisedModels();
-    const current = models.find((m) => m.id === session.modelId) ?? models[0];
-    const options = [this.modelConfigOption(session.modelId, models)];
+    const current = ModelRouter.findModel(models, session.modelId) ?? models[0];
+    // A persisted or custom id can be a bare leaf/name; show the canonical id
+    // the picker knows while routing keeps accepting the original.
+    const currentId = current?.id ?? session.modelId;
+    const options = [this.modelConfigOption(currentId, models)];
     const thought = this.thoughtLevelOption(current, session.thoughtLevel);
     if (thought) options.push(thought);
     return options;
@@ -576,11 +623,9 @@ export class ModelRouter {
   async handleSessionNew(params: { cwd?: string }): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }> {
     const cwd = params.cwd ?? process.cwd();
     const models = await this.sessionCatalog();
-    const defaultModelId = this.config.defaultModel?.toLowerCase();
+    const configuredDefault = this.config.defaultModel?.toLowerCase();
     const modelId =
-      defaultModelId && (models.length === 0 || models.some((m) => m.id === defaultModelId))
-        ? defaultModelId
-        : (models[0]?.id ?? defaultModelId ?? "default");
+      ModelRouter.findModel(models, configuredDefault)?.id ?? models[0]?.id ?? configuredDefault ?? "default";
     const id = `r-${randomUUID()}`;
     const session: RouterSession = {
       id,
@@ -615,11 +660,9 @@ export class ModelRouter {
     const persisted = loadPersistedSession(id);
     const cwd = params.cwd ?? persisted?.cwd ?? process.cwd();
     const models = await this.sessionCatalog();
-    const defaultModelId = this.config.defaultModel?.toLowerCase();
+    const configuredDefault = this.config.defaultModel?.toLowerCase();
     const fallbackModel =
-      defaultModelId && (models.length === 0 || models.some((m) => m.id === defaultModelId))
-        ? defaultModelId
-        : (models[0]?.id ?? defaultModelId ?? "default");
+      ModelRouter.findModel(models, configuredDefault)?.id ?? models[0]?.id ?? configuredDefault ?? "default";
     const backendSessions = new Map<string, BackendSessionRef>();
     for (const [backend, ref] of Object.entries(persisted?.backendSessions ?? {})) {
       if (!ref || typeof ref.sessionId !== "string") continue;
@@ -629,11 +672,16 @@ export class ModelRouter {
         needsResume: true,
       });
     }
+    const persistedEffort = ModelRouter.effortSelection(models, persisted?.modelId);
     session = {
       id,
       cwd,
-      modelId: persisted?.modelId ?? fallbackModel,
-      thoughtLevel: persisted?.thoughtLevel,
+      modelId:
+        ModelRouter.findModel(models, persisted?.modelId)?.id ??
+        persistedEffort?.model.id ??
+        persisted?.modelId ??
+        fallbackModel,
+      thoughtLevel: persisted?.thoughtLevel ?? persistedEffort?.level,
       backendSessions,
       pendingBackendSessions: new Map(),
     };
@@ -673,7 +721,7 @@ export class ModelRouter {
     const models = await this.sessionCatalog();
 
     if (params.configId === "thought_level") {
-      const current = models.find((m) => m.id === session.modelId);
+      const current = ModelRouter.findModel(models, session.modelId);
       const allowed = current?.reasoningLevels ?? [];
       const next = String(params.value ?? "").toLowerCase();
       if (allowed.length > 0 && !allowed.includes(next)) {
@@ -692,9 +740,13 @@ export class ModelRouter {
     if (!next) throw new Error("empty model id");
     // Unknown ids are accepted (e.g. T3 Code custom models); routing resolves
     // them at prompt time — rules first, then catalog, then backend pass-through.
-    session.modelId = next;
-    // A model switch resets the reasoning level to the new model's default.
-    session.thoughtLevel = undefined;
+    // Old leaf/name-shaped ids stay usable because routing matches suffixes and
+    // the config option shows the canonical provider/leaf id when it knows one.
+    const effort = ModelRouter.effortSelection(models, next);
+    session.modelId = ModelRouter.findModel(models, next)?.id ?? effort?.model.id ?? next;
+    // A model switch resets the reasoning level to the new model's default,
+    // except an old effort-qualified id, which carries its level.
+    session.thoughtLevel = effort?.level;
     this.persistSession(session);
     const configOptions = await this.sessionConfigOptions(session);
     if (models.length > 0) {

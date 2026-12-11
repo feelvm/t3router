@@ -34,6 +34,7 @@ import {
 } from "./types.ts";
 import type { ZcodeBackendConfig } from "../config.ts";
 import { DEFAULT_ZCODE_CLI } from "../config.ts";
+import { modelId } from "../modelNames.ts";
 
 interface ZcodeCatalogEntry {
   ref: { providerId: string; modelId: string };
@@ -337,7 +338,7 @@ export class ZcodeBackend implements Backend {
       ? available.filter((e) => this.config.providers!.includes(e.ref.providerId))
       : available;
     const models: BackendModel[] = filtered.map((e) => ({
-      routerId: e.label.toLowerCase(),
+      routerId: modelId("zcode", `${e.ref.providerId}/${e.ref.modelId}`),
       name: e.label,
       backendModel: `${e.ref.providerId}/${e.ref.modelId}`,
       contextWindow: e.contextWindow,
@@ -436,7 +437,7 @@ export class ZcodeBackend implements Backend {
       ? available.filter((e) => this.config.providers!.includes(e.ref.providerId))
       : available;
     this.catalog = filtered.map((e) => ({
-      routerId: e.label.toLowerCase(),
+      routerId: modelId("zcode", `${e.ref.providerId}/${e.ref.modelId}`),
       name: e.label,
       backendModel: `${e.ref.providerId}/${e.ref.modelId}`,
       contextWindow: e.contextWindow,

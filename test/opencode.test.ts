@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 import { OpencodeBackend } from "../src/backends/opencode.ts";
 import { NdjsonRpc } from "../src/jsonrpc.ts";
 
-it("advertises slug ids instead of lowercased display names", async () => {
+it("advertises provider/leaf ids instead of lowercased display names", async () => {
   const rpc = {
     request: async (method: string) => {
       if (method !== "session/new") return {};
@@ -34,10 +34,10 @@ it("advertises slug ids instead of lowercased display names", async () => {
   const models = await backend.listModels();
 
   expect(models.map((m) => m.routerId)).toEqual([
-    "deepseek-v4.1-flash-free",
-    "deepseek-v4.1-flash",
-    "glm-5.3",
-    "glm-5.4",
+    "opencode/deepseek-v4.1-flash-free",
+    "opencodego/deepseek-v4.1-flash",
+    "opencodego/glm-5.3",
+    "opencodego/glm-5.4",
   ]);
   expect(models.map((m) => m.name)).toEqual([
     "OpenCode / DeepSeek V4.1 Flash Free",
@@ -45,7 +45,9 @@ it("advertises slug ids instead of lowercased display names", async () => {
     "OpenCode Go / GLM-5.3",
     "OpenCode Go / GLM-5.4",
   ]);
-  expect(models.find((m) => m.routerId === "glm-5.4")?.backendModel).toBe("opencode-go/glm-5.4");
+  expect(models.find((m) => m.routerId === "opencodego/glm-5.4")?.backendModel).toBe(
+    "opencode-go/glm-5.4",
+  );
 });
 
 it("keeps a quiet OpenCode prompt pending past 30 minutes and accepts cancellation", async () => {

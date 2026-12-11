@@ -34,14 +34,47 @@ function keepFamilyVersionHyphen(name: string): string {
 }
 
 /**
- * Advertised id for a backend model ref: the last path segment, lowercased.
+ * Advertised id leaf for a backend model ref: the last path segment, lowercased.
  * `opencode-go/GLM-5.4` → `glm-5.4`, `opencode/deepseek-v4.1-flash-free` →
- * `deepseek-v4.1-flash-free`. This keeps ids consistent across backends
- * (zcode, opencode, antigravity) instead of leaking the provider-prefixed
- * display name into the id.
+ * `deepseek-v4.1-flash-free`.
  */
 export function modelSlug(backendModel: string): string {
   return (backendModel.split("/").pop() ?? backendModel).trim().toLowerCase();
+}
+
+/**
+ * Provider namespace in the advertised id. Models from the same upstream
+ * provider get the same namespace even when different harnesses (zcode,
+ * opencode) can serve them, so the picker never shows the same model twice
+ * under harness-shaped names.
+ */
+const NAMESPACE_BY_PROVIDER: Record<string, string> = {
+  "opencode-go": "opencodego",
+  "opencode-go-chat": "opencodego",
+  opencode: "opencode",
+  "zai-api": "zai",
+};
+
+export function modelNamespace(backend: string, backendModel: string): string {
+  const ref = backendModel.trim();
+  if (ref.includes("/")) {
+    const provider = ref.split("/")[0]!.trim().toLowerCase();
+    if (provider) return NAMESPACE_BY_PROVIDER[provider] ?? provider;
+  }
+  // Antigravity models are Google models, even though its refs are bare
+  // effort-qualified ids (`gemini-4-neon-high`).
+  if (backend === "antigravity") return "google";
+  return backend.trim().toLowerCase();
+}
+
+/**
+ * Advertised router id: `provider/leaf`, e.g. `opencodego/glm-5.3-flash`,
+ * `opencode/deepseek-v4.1-flash-free`, `google/gemini-4-neon`. The namespace
+ * comes from the backend model ref, not the serving harness, so a model keeps
+ * one id whether ZCode or OpenCode serves it.
+ */
+export function modelId(backend: string, backendModel: string): string {
+  return `${modelNamespace(backend, backendModel)}/${modelSlug(backendModel)}`;
 }
 
 export function prettyModelName(backend: string, name: string, backendModel: string): string {

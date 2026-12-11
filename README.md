@@ -16,15 +16,16 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
 ## Routing
 
 - **Rules** (`rules`): first match wins. `match` is case-insensitive against the requested model id;
-  supports exact ids, suffix match (`glm-5.3-flash` matches `zai/glm-5.3-flash`), and trailing-`*`
-  prefix wildcards (`deepseek*`).
+  supports exact ids, suffix match (`glm-5.3-flash` matches `opencodego/glm-5.3-flash`), and
+  trailing-`*` prefix wildcards (`deepseek*` also matches `opencodego/deepseek-v4.1-flash`).
 - **Auto-match fallback** (`harnessPriority`): when no rule matches, backends are tried in priority
   order and the first one offering the model wins.
 - **`onlyModels`** allowlist: advertise only models matching these patterns (exact, suffix after
   `/`, `glm*` prefix, `*free` suffix, `*deepseek*` contains). Everything else stays out of the
   picker but remains routable when explicitly requested (e.g. T3 Code custom models).
-- **Display names**: picker names are humanized ("GLM-5.4", "GLM-5.3 Flash",
-  "DeepSeek V4.1 Flash (free)"); the raw ids stay as option values for routing.
+- **Display names and ids**: picker names are humanized ("GLM-5.4", "GLM-5.3 Flash",
+  "DeepSeek V4.1 Flash (free)"); option values are `provider/leaf` ids such as
+  `opencodego/glm-5.3-flash` and `google/gemini-4-neon`.
 - **Per-model overrides**: an exact rule beats the family wildcard, so
   `{ "match": "glm-5.4", "backend": "opencode", "model": "opencode-go/glm-5.4" }` keeps
   `glm-5.4` on OpenCode Go while other `glm*` ids go to ZCode. The example config does the
@@ -38,8 +39,11 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
   picker), so what you pick is always what serves it. An id whose rule points elsewhere is not
   listed under the wrong backend; it stays reachable via the serving backend's own id or as a
   T3 Code custom model.
-- **Reasoning levels**: zcode/zai models expose a `low/high/max` reasoning selector (learned per
-  model by T3 Code's probe); opencode models use the child agent's defaults.
+- **Reasoning levels**: models that advertise levels (zcode/zai models and Antigravity Gemini
+  families) get a `thought_level` reasoning selector, learned per model by T3 Code's probe.
+  Antigravity's effort-qualified Gemini ids are collapsed into one picker entry per family;
+  choosing a level selects the matching `…-low/medium/high/xhigh` model on the backend. Other
+  opencode models use the child agent's defaults.
 - If a rule matches but the backend has no such model, the id is passed through to the backend
   (a clear backend error beats silently not routing).
 
@@ -103,13 +107,15 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
 - **Catalog cache**: backends' model catalogs are cached at `~/.model-router/catalog-cache.json`
   (6h TTL, stale-while-revalidate) so every T3 Code probe/respawn answers `session/new` in
   milliseconds. Delete the file to force a rebuild.
-- **Model ids**: the advertised ids are the backends' model refs lowercased with the provider
-  prefix dropped (`opencode-go/GLM-5.4` → `glm-5.4`,
-  `opencode/deepseek-v4.1-flash-free` → `deepseek-v4.1-flash-free`), so every backend shows
-  the same kebab-case shape (`glm-5.3-flash`, `gemini-4-neon-low`). T3 Code custom models may use
-  either the router id or the backend ref (`zai-api/GLM-5.3-Flash`); older name-shaped ids
-  (`opencode go / glm-5.4`) still resolve by display name. Reasoning effort is fixed by
-  `zcode.reasoningLevel` in `router.json` (custom-model capability settings are not forwarded in v1).
+- **Model ids**: advertised ids are `provider/leaf` from the backend ref, keeping the model's
+  upstream provider even when another harness serves it: `opencode-go/GLM-5.4` and
+  `opencode-go-chat/GLM-5.3-Flash` both become `opencodego/…`; free OpenCode Zen models are
+  `opencode/…`; Antigravity Gemini models are `google/…` (`google/gemini-4-neon`). T3 Code custom
+  models may use the router id, its bare leaf, or the backend ref (`zai-api/GLM-5.3-Flash`);
+  older name-shaped ids (`opencode go / glm-5.4`) still resolve by display name. Rules and
+  allowlists without a namespace still match the leaf, so `glm*` keeps covering namespaced ids.
+  `defaultModel` accepts either the full id or a bare leaf. Gemini reasoning is no longer baked
+  into the advertised name/id; pick the level in the reasoning dropdown.
 - zcode backend: sessions run in the ZCode CLI's app-server with your ZCode/z.ai login; the model
   catalog (incl. any providers wired into ZCode, e.g. OpenCode Go) is auto-discovered. Reasoning
   level defaults to `max` (zai-api models require one).
@@ -119,8 +125,9 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
   `backends.opencode.command` can point directly to the CLI executable if a package-manager
   launcher fails to start it.
 - antigravity backend: a persistent child `agy acp` process using the machine's signed-in Gemini
-  account. Models are discovered from the probe session's effort-qualified ids
-  (`gemini-4-hydrogen-high`, …) and each session switches model through `session/set_model`.
+  account. The probe's effort-qualified ids (`gemini-4-hydrogen-high`, …) are collapsed into one
+  model per family (`google/gemini-4-hydrogen`) with the levels offered in the reasoning selector;
+  each turn switches to the matching effort-qualified id through `session/set_model`.
   Gemini 4 Neon is imported explicitly for now because Antigravity only lists it for
   `GEMINI_API_KEY` / Application Default Credentials sessions; selecting it on an account without
   access reports a failed turn instead of silently falling back. Set
@@ -133,7 +140,7 @@ instance in stock T3 Code, and the official mobile/web/desktop apps keep working
 
 ## Verified
 
-- `glm-5.3-flash` → zcode backend (`zai-api/GLM-5.3-Flash`, reasoning max) — streamed thought +
-  text chunks, `end_turn`.
-- `deepseek-v4.1-flash` → opencode backend (`opencode-go/deepseek-v4.1-flash`) — streamed text,
-  `end_turn`, usage update.
+- `opencodego/glm-5.3-flash` → zcode backend (`opencode-go-chat/glm-5.3-flash`, reasoning max) —
+  streamed thought + text chunks, `end_turn`.
+- `opencodego/deepseek-v4.1-flash` → opencode backend (`opencode-go/deepseek-v4.1-flash`) —
+  streamed text, `end_turn`, usage update.

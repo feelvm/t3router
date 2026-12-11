@@ -30,7 +30,7 @@ const AVAILABLE_MODELS = [
 ];
 
 describe("AntigravityBackend", () => {
-  it("advertises ACP models and imports the Neon effort variants", async () => {
+  it("collapses effort variants into one model with a reasoning selector", async () => {
     const { rpc } = fakeRpc((method) =>
       method === "session/new"
         ? {
@@ -46,17 +46,20 @@ describe("AntigravityBackend", () => {
     const models = await backend.listModels();
 
     expect(models.map((m) => m.routerId)).toEqual([
-      "gemini-4-hydrogen-high",
-      "gemini-4-hydrogen-xhigh",
-      "gemini-4-neon-low",
-      "gemini-4-neon-medium",
-      "gemini-4-neon-high",
-      "gemini-4-neon-xhigh",
+      "google/gemini-4-hydrogen",
+      "google/gemini-4-neon",
     ]);
-    const neon = models.find((m) => m.routerId === "gemini-4-neon-high");
-    expect(neon).toMatchObject({
-      name: "Gemini 4 Neon (High)",
-      backendModel: "gemini-4-neon-high",
+    expect(models[0]).toMatchObject({
+      name: "Gemini 4 Hydrogen",
+      backendModel: "gemini-4-hydrogen",
+      reasoningLevels: ["high", "xhigh"],
+      defaultReasoningLevel: "high",
+    });
+    expect(models[1]).toMatchObject({
+      name: "Gemini 4 Neon",
+      backendModel: "gemini-4-neon",
+      reasoningLevels: ["low", "medium", "high", "xhigh"],
+      defaultReasoningLevel: "high",
     });
   });
 
@@ -73,6 +76,35 @@ describe("AntigravityBackend", () => {
       sessionId: "native-1",
       modelId: "gemini-4-hydrogen-xhigh",
     });
+  });
+
+  it("selects the default effort variant for a collapsed base model", async () => {
+    const { rpc, calls } = fakeRpc((method) => (method === "session/new" ? { sessionId: "native-1" } : {}));
+    const backend = makeBackend(rpc);
+
+    await backend.createSession({ cwd: ".", backendModel: "gemini-4-neon" });
+
+    expect(calls.find((c) => c.method === "session/set_model")?.params).toEqual({
+      sessionId: "native-1",
+      modelId: "gemini-4-neon-high",
+    });
+  });
+
+  it("switches the effort variant when the reasoning level changes", async () => {
+    const { rpc, calls } = fakeRpc((method) => {
+      if (method === "session/new") return { sessionId: "native-1" };
+      if (method === "session/prompt") return { stopReason: "end_turn" };
+      return {};
+    });
+    const backend = makeBackend(rpc);
+    const sessionId = await backend.createSession({ cwd: ".", backendModel: "gemini-4-neon" });
+
+    await backend.prompt(sessionId, "hello", () => {}, { reasoningLevel: "xhigh" });
+
+    const selections = calls
+      .filter((c) => c.method === "session/set_model")
+      .map((c) => c.params["modelId"]);
+    expect(selections).toEqual(["gemini-4-neon-high", "gemini-4-neon-xhigh"]);
   });
 
   it("surfaces an unknown model instead of silently keeping the default", async () => {

@@ -162,6 +162,91 @@ describe("ModelRouter turn completion", () => {
     expect(calls).toEqual(["create", "close:native-1", "resume:native-1:fake/model"]);
   });
 
+  it("advertises provider/leaf ids and puts reasoning on the thought_level option", async () => {
+    router = makeRouter();
+    const backend = fakeBackend("end_turn");
+    backend.listModels = async () => [
+      {
+        routerId: "opencodego/glm-5.3-flash",
+        name: "glm-5.3-flash",
+        backendModel: "opencode-go/glm-5.3-flash",
+        reasoningLevels: ["low", "high", "max"],
+        defaultReasoningLevel: "max",
+      },
+    ];
+    const internals = router as unknown as {
+      backends: Map<string, Backend>;
+      catalog: unknown[];
+      catalogPromise: Promise<unknown> | null;
+    };
+    internals.backends.set("zcode", backend);
+    // Rebuild after injecting the backend (the constructor warmed the catalog
+    // with every real backend disabled).
+    internals.catalog = [];
+    internals.catalogPromise = null;
+    const { sessionId } = await router.handleSessionNew({ cwd: home });
+
+    const result = await router.handleSetConfigOption({
+      sessionId,
+      configId: "model",
+      value: "opencodego/glm-5.3-flash",
+    });
+
+    const modelOption = result.configOptions.find((option) => option.configId === "model");
+    expect(modelOption?.options).toContainEqual(
+      expect.objectContaining({
+        options: expect.arrayContaining([
+          expect.objectContaining({ value: "opencodego/glm-5.3-flash", name: "GLM-5.3 Flash" }),
+        ]),
+      }),
+    );
+    expect(result.configOptions.find((option) => option.configId === "thought_level")).toMatchObject({
+      category: "thought_level",
+      currentValue: "max",
+      options: [
+        { value: "low", name: "Low" },
+        { value: "high", name: "High" },
+        { value: "max", name: "Max" },
+      ],
+    });
+  });
+
+  it("migrates an old effort-qualified Gemini id to the collapsed model and level", async () => {
+    router = makeRouter();
+    const backend = fakeBackend("end_turn");
+    backend.listModels = async () => [
+      {
+        routerId: "google/gemini-4-neon",
+        name: "Gemini 4 Neon",
+        backendModel: "gemini-4-neon",
+        reasoningLevels: ["low", "medium", "high", "xhigh"],
+        defaultReasoningLevel: "high",
+      },
+    ];
+    const internals = router as unknown as {
+      backends: Map<string, Backend>;
+      catalog: unknown[];
+      catalogPromise: Promise<unknown> | null;
+    };
+    internals.backends.set("antigravity", backend);
+    internals.catalog = [];
+    internals.catalogPromise = null;
+    const { sessionId } = await router.handleSessionNew({ cwd: home });
+
+    const result = await router.handleSetConfigOption({
+      sessionId,
+      configId: "model",
+      value: "gemini-4-neon-low",
+    });
+
+    expect(result.configOptions.find((option) => option.configId === "model")).toMatchObject({
+      currentValue: "google/gemini-4-neon",
+    });
+    expect(result.configOptions.find((option) => option.configId === "thought_level")).toMatchObject({
+      currentValue: "low",
+    });
+  });
+
   it("creates a usable session when resuming an unknown session id", async () => {
     router = makeRouter();
     (router as unknown as { backends: Map<string, Backend> }).backends.set("fake", fakeBackend("end_turn"));

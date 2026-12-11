@@ -24,6 +24,6 @@
     { "match": "gemini*", "backend": "antigravity" }
   ],
   "harnessPriority": ["zcode", "opencode", "antigravity"],
-  "defaultModel": "glm-5.3-flash",
+  "defaultModel": "opencodego/glm-5.3-flash",
   "onlyModels": ["glm*", "*glm-5.4*", "*deepseek*", "*gemini-4-neon*"]
 }

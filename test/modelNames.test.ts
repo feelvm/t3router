@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { modelSlug, prettyModelName } from "../src/modelNames.ts";
+import { modelId, modelNamespace, modelSlug, prettyModelName } from "../src/modelNames.ts";
 
 describe("modelSlug", () => {
   it("returns the lowercased backend model leaf, without the provider prefix", () => {
@@ -7,6 +7,22 @@ describe("modelSlug", () => {
     expect(modelSlug("opencode/deepseek-v4.1-flash-free")).toBe("deepseek-v4.1-flash-free");
     expect(modelSlug("opencode-go-chat/glm-5.3-flash")).toBe("glm-5.3-flash");
     expect(modelSlug("gemini-4-neon-low")).toBe("gemini-4-neon-low");
+  });
+});
+
+describe("modelId", () => {
+  it("prefixes the upstream provider, not the serving harness", () => {
+    expect(modelId("zcode", "opencode-go-chat/glm-5.3-flash")).toBe("opencodego/glm-5.3-flash");
+    expect(modelId("opencode", "opencode-go/glm-5.4")).toBe("opencodego/glm-5.4");
+    expect(modelId("opencode", "opencode/deepseek-v4.1-flash-free")).toBe(
+      "opencode/deepseek-v4.1-flash-free",
+    );
+    expect(modelId("zcode", "zai-api/GLM-5.3-Flash")).toBe("zai/glm-5.3-flash");
+  });
+
+  it("uses google for bare Antigravity Gemini refs", () => {
+    expect(modelNamespace("antigravity", "gemini-4-neon")).toBe("google");
+    expect(modelId("antigravity", "gemini-4-neon")).toBe("google/gemini-4-neon");
   });
 });
 
@@ -31,12 +47,10 @@ describe("prettyModelName", () => {
   });
 
   it("keeps Antigravity's own display names", () => {
-    expect(prettyModelName("antigravity", "Gemini 4 Hydrogen (High)", "gemini-4-hydrogen-high")).toBe(
-      "Gemini 4 Hydrogen (High)",
+    expect(prettyModelName("antigravity", "Gemini 4 Hydrogen", "gemini-4-hydrogen")).toBe(
+      "Gemini 4 Hydrogen",
     );
-    expect(prettyModelName("antigravity", "Gemini 4 Neon (XHigh)", "gemini-4-neon-xhigh")).toBe(
-      "Gemini 4 Neon (XHigh)",
-    );
+    expect(prettyModelName("antigravity", "Gemini 4 Neon", "gemini-4-neon")).toBe("Gemini 4 Neon");
   });
 
   it("formats other opencode families and suffixes", () => {

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { resolveModelRouting, type RoutingBackendCatalog, type RoutingSettings } from "../src/routing.ts";
+import {
+  matchesModelPattern,
+  resolveModelRouting,
+  type RoutingBackendCatalog,
+  type RoutingSettings,
+} from "../src/routing.ts";
 
 const catalogs: RoutingBackendCatalog[] = [
   {
@@ -152,5 +157,75 @@ describe("resolveModelRouting", () => {
     const s = { ...settings, rules: [], harnessPriority: ["opencode", "zcode"] };
     const d = resolveModelRouting("glm-5.3-flash-free", s, catalogs);
     expect(d?.backend).toBe("opencode");
+  });
+
+  it("keeps wildcard rules working for provider-prefixed ids", () => {
+    const namespaced: RoutingBackendCatalog[] = [
+      {
+        backend: "zcode",
+        models: [
+          {
+            id: "opencodego/glm-5.3-flash",
+            name: "GLM-5.3 Flash",
+            backend: "zcode",
+            backendModel: "opencode-go-chat/glm-5.3-flash",
+          },
+        ],
+      },
+      {
+        backend: "opencode",
+        models: [
+          {
+            id: "opencodego/deepseek-v4.1-flash",
+            name: "DeepSeek V4.1 Flash",
+            backend: "opencode",
+            backendModel: "opencode-go/deepseek-v4.1-flash",
+          },
+        ],
+      },
+      {
+        backend: "antigravity",
+        models: [
+          {
+            id: "google/gemini-4-neon",
+            name: "Gemini 4 Neon",
+            backend: "antigravity",
+            backendModel: "gemini-4-neon",
+          },
+        ],
+      },
+    ];
+    const s: RoutingSettings = {
+      enabled: true,
+      rules: [
+        { match: "deepseek*", backend: "opencode" },
+        { match: "gemini*", backend: "antigravity" },
+        { match: "glm*", backend: "zcode" },
+      ],
+      harnessPriority: ["zcode", "opencode", "antigravity"],
+    };
+
+    expect(resolveModelRouting("opencodego/deepseek-v4.1-flash", s, namespaced)).toMatchObject({
+      backend: "opencode",
+      backendModel: "opencode-go/deepseek-v4.1-flash",
+      matchedBy: "rule-wildcard",
+    });
+    expect(resolveModelRouting("google/gemini-4-neon", s, namespaced)).toMatchObject({
+      backend: "antigravity",
+      backendModel: "gemini-4-neon",
+      matchedBy: "rule-wildcard",
+    });
+    expect(resolveModelRouting("opencodego/glm-5.3-flash", s, namespaced)).toMatchObject({
+      backend: "zcode",
+      backendModel: "opencode-go-chat/glm-5.3-flash",
+      matchedBy: "rule-wildcard",
+    });
+  });
+
+  it("matches allowlist patterns against the id leaf too", () => {
+    expect(matchesModelPattern("opencodego/glm-5.3-flash", "glm*")).toBe(true);
+    expect(matchesModelPattern("google/gemini-4-neon", "gemini-4-neon")).toBe(true);
+    expect(matchesModelPattern("opencode/deepseek-v4.1-flash-free", "*deepseek*")).toBe(true);
+    expect(matchesModelPattern("opencodego/glm-5.3-flash", "deepseek*")).toBe(false);
   });
 });

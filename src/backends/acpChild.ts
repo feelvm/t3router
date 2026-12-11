@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NdjsonRpc } from "../jsonrpc.ts";
 import type { AcpConfigOption, AcpSessionUpdate } from "../acp/types.ts";
-import { modelSlug } from "../modelNames.ts";
+import { modelId } from "../modelNames.ts";
 import { BackendError, type Backend, type BackendModel, type BackendTurn, type BackendEventHandler } from "./types.ts";
 
 type RelayToParent = (method: string, params: Record<string, unknown>) => Promise<unknown>;
@@ -168,7 +168,7 @@ export class AcpChildBackend implements Backend {
       for (const m of available) {
         if (m.modelId) {
           models.push({
-            routerId: modelSlug(m.modelId),
+            routerId: modelId(this.name, m.modelId),
             name: m.name ?? m.modelId,
             backendModel: m.modelId,
           });
@@ -182,7 +182,7 @@ export class AcpChildBackend implements Backend {
         for (const opt of modelOption.options) {
           const name = opt.name || opt.value;
           models.push({
-            routerId: modelSlug(opt.value),
+            routerId: modelId(this.name, opt.value),
             name,
             backendModel: opt.value,
           });
@@ -190,7 +190,7 @@ export class AcpChildBackend implements Backend {
       } else if (available.length > 0) {
         for (const m of available) {
           if (m.modelId) {
-            models.push({ routerId: modelSlug(m.modelId), name: m.name ?? m.modelId, backendModel: m.modelId });
+            models.push({ routerId: modelId(this.name, m.modelId), name: m.name ?? m.modelId, backendModel: m.modelId });
           }
         }
       }
@@ -247,7 +247,7 @@ export class AcpChildBackend implements Backend {
   }
 
   /** Select the model if it differs from the child's default. */
-  private async applyModel(sessionId: string, backendModel: string): Promise<void> {
+  protected async applyModel(sessionId: string, backendModel: string): Promise<void> {
     const selectViaConfigOption = () =>
       this.rpc!.request("session/set_config_option", { sessionId, configId: "model", value: backendModel });
     const selectViaSetModel = () => this.rpc!.request("session/set_model", { sessionId, modelId: backendModel });
@@ -271,7 +271,12 @@ export class AcpChildBackend implements Backend {
     this.log(`${message}; child default stays active`);
   }
 
-  async prompt(sessionId: string, text: string, onEvent: BackendEventHandler): Promise<BackendTurn> {
+  async prompt(
+    sessionId: string,
+    text: string,
+    onEvent: BackendEventHandler,
+    _opts?: { reasoningLevel?: string },
+  ): Promise<BackendTurn> {
     await this.ensureStarted();
     if (this.handlers.has(sessionId)) throw new BackendError(`${this.name} session already has an active turn`);
     this.handlers.set(sessionId, onEvent);
